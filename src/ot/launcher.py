@@ -45,39 +45,61 @@ def find_project_binary(project_root: Path, version: Optional[str] = None) -> Op
     return None
 
 
-def ensure_project_binary(project_root: Path) -> Optional[Path]:
-    """Ensure the configured project version is installed in .ot/bin/<version>/ot.zipapp.
+class LauncherError(RuntimeError):
+    """Raised when the launcher cannot obtain the Open Tasks version it must run."""
 
-    If `system.toolVersion` in `.ot/config.json` is not yet installed in `.ot/bin/<version>/`,
-    checks `~/.ot/versions/<version>/` cache first, downloads from GitHub Releases (with
-    SHA256SUMS verification) if not cached, and installs it into `.ot/bin/<version>/`.
+
+def resolve_project_binary(project_root: Path) -> Optional[Path]:
+    """Return the binary for the project's configured version, installing it if needed.
+
+    If `system.toolVersion` in `.ot/config.json` is not yet installed in
+    `.ot/bin/<version>/`, checks the `~/.ot/versions/<version>/` cache first,
+    downloads from GitHub Releases (with SHA256SUMS verification) if not cached,
+    and installs it into `.ot/bin/<version>/`.
+
+    Returns None only when no version is configured and no legacy binary exists.
+    Raises LauncherError when the configured version is invalid or unavailable,
+    so callers never silently run a different version than the project asks for.
     """
     cfg_ver = get_configured_version(project_root)
-    if cfg_ver:
-        versioned_bin = project_root / ".ot" / "bin" / cfg_ver / "ot.zipapp"
-        if versioned_bin.is_file():
-            return versioned_bin
+    if not cfg_ver:
+        return find_project_binary(project_root)
 
-        # If a legacy flat binary without version mismatch exists and auto-download isn't needed
-        existing = find_project_binary(project_root, cfg_ver)
-        if existing is not None:
-            return existing
+    from ot.version import is_valid_version
 
-        from ot.upgrade import fetch_version_artifact, install_artifact_to_project_bin
-        from ot.version import is_valid_version
+    if not is_valid_version(cfg_ver):
+        raise LauncherError(
+            f"Configured toolVersion '{cfg_ver}' in {project_root / '.ot' / 'config.json'} "
+            "is not a valid version. Run `ot upgrade --version <version>` to repair it."
+        )
 
-        if is_valid_version(cfg_ver):
-            try:
-                artifact = fetch_version_artifact(cfg_ver)
-                return install_artifact_to_project_bin(project_root, cfg_ver, artifact)
-            except Exception as e:
-                print(
-                    f"Warning: Failed to install configured Open Tasks v{cfg_ver}: {e}",
-                    file=sys.stderr,
-                )
-                return None
+    versioned_bin = project_root / ".ot" / "bin" / cfg_ver / "ot.zipapp"
+    if versioned_bin.is_file():
+        return versioned_bin
 
-    return find_project_binary(project_root)
+    # A legacy flat binary whose manifest matches the configured version
+    existing = find_project_binary(project_root, cfg_ver)
+    if existing is not None:
+        return existing
+
+    from ot.upgrade import fetch_version_artifact, install_artifact_to_project_bin
+
+    try:
+        artifact = fetch_version_artifact(cfg_ver)
+        return install_artifact_to_project_bin(project_root, cfg_ver, artifact)
+    except Exception as e:
+        raise LauncherError(
+            f"Open Tasks v{cfg_ver} (configured in .ot/config.json) is not available: {e}"
+        ) from e
+
+
+def ensure_project_binary(project_root: Path) -> Optional[Path]:
+    """Backward-compatible wrapper around resolve_project_binary that warns instead of raising."""
+    try:
+        return resolve_project_binary(project_root)
+    except LauncherError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return None
 
 
 def get_configured_version(project_root: Path) -> Optional[str]:
@@ -92,13 +114,53 @@ def get_configured_version(project_root: Path) -> Optional[str]:
         return None
 
 
-def launch_project_binary(binary_path: Path, args: List[str]) -> int:
-    """Execute the project-installed binary with python3."""
+# Set when the launcher hands a command to a specific version's zipapp. The
+# receiving process runs the command itself instead of dispatching again.
+DISPATCHED_VERSION_ENV = "OT_DISPATCHED_VERSION"
+# Path of the user's global `ot` launcher, passed down so a dispatched
+# `ot upgrade` can find (and update) it.
+LAUNCHER_PATH_ENV = "OT_LAUNCHER_PATH"
+
+
+def launch_project_binary(
+    binary_path: Path, args: List[str], extra_env: Optional[dict] = None
+) -> int:
+    """Execute a packaged Open Tasks zipapp with python3."""
     cmd = [sys.executable, str(binary_path), *args]
     env = dict(os.environ)
     env["OT_PROJECT_BINARY_ACTIVE"] = "1"
+    launcher = _global_launcher_path()
+    if launcher is not None and LAUNCHER_PATH_ENV not in env:
+        env[LAUNCHER_PATH_ENV] = str(launcher)
+    if extra_env:
+        env.update(extra_env)
     res = subprocess.run(cmd, env=env)
     return res.returncode
+
+
+def _global_launcher_path() -> Optional[Path]:
+    """Return the running zipapp if it is a user-installed launcher (not a project/cached binary)."""
+    from ot.installation import _running_zipapp
+
+    archive = _running_zipapp()
+    if archive is None:
+        return None
+    try:
+        resolved = archive.resolve()
+    except OSError:
+        return None
+    # Project binaries live in .ot/bin/ and cached releases in ~/.ot/versions/
+    # (or $OT_USER_HOME/versions/); neither is the user's launcher.
+    if ".ot" in resolved.parts:
+        return None
+    user_home = os.getenv("OT_USER_HOME")
+    if user_home:
+        try:
+            resolved.relative_to(Path(user_home).expanduser().resolve())
+            return None
+        except ValueError:
+            pass
+    return resolved
 
 
 def _is_running_binary(binary_path: Path) -> bool:
@@ -139,14 +201,87 @@ def _extract_project_dir(args: List[str]) -> Optional[str]:
     return None
 
 
+_GLOBAL_OPTS_WITH_VALUE = ("-C", "--project-dir", "--width")
+
+
+def _find_subcommand(args: List[str]) -> Optional[int]:
+    """Return the index of the first subcommand, skipping top-level options."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in _GLOBAL_OPTS_WITH_VALUE:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return i
+    return None
+
+
+def _option_value(args: List[str], names: tuple) -> Optional[str]:
+    """Return the value of the first option in `names` (supports `--opt value` and `--opt=value`)."""
+    for i, arg in enumerate(args):
+        if arg in names and i + 1 < len(args):
+            return args[i + 1]
+        for name in names:
+            if name.startswith("--") and arg.startswith(name + "="):
+                return arg.split("=", 1)[1]
+    return None
+
+
+def requested_version(args: List[str]) -> Optional[str]:
+    """Return X for `init --version X` / `upgrade --version X`, else None."""
+    idx = _find_subcommand(args)
+    if idx is None or args[idx] not in ("init", "upgrade"):
+        return None
+    value = _option_value(args[idx + 1 :], ("--version", "-v"))
+    return value.strip().lstrip("v") if value else None
+
+
+def _running_version() -> str:
+    from ot.installation import _running_version as running_version, _running_zipapp
+
+    return running_version(_running_zipapp())
+
+
+def dispatch_to_version(version: str, args: List[str]) -> int:
+    """Run `args` with Open Tasks `version`, fetching it into ~/.ot/versions/ if needed."""
+    from ot.version import is_valid_version
+
+    if not is_valid_version(version):
+        print(f"Error: '{version}' is not a valid Open Tasks version.", file=sys.stderr)
+        return 1
+
+    from ot.upgrade import fetch_version_artifact
+
+    idx = _find_subcommand(args) or 0
+    mirror = _option_value(args[idx + 1 :], ("--mirror", "-m"))
+    try:
+        artifact = fetch_version_artifact(version, mirror_dir=mirror)
+    except Exception as e:
+        print(f"Error: Open Tasks v{version} is not available: {e}", file=sys.stderr)
+        return 1
+    return launch_project_binary(artifact, args, {DISPATCHED_VERSION_ENV: version})
+
+
 def run_launcher(args: Optional[List[str]] = None, start_dir: Optional[Path | str] = None) -> int:
-    """Main entry point for the global `ot` launcher."""
+    """Main entry point for the global `ot` launcher (and every packaged zipapp)."""
     if args is None:
         args = sys.argv[1:]
 
+    from ot.cli import main as cli_main
+
+    # `init --version X` / `upgrade --version X` always run with X's own code,
+    # inside or outside a project, so X writes its own binary and wrappers.
+    wanted = requested_version(args)
+    if wanted is not None:
+        if os.environ.get(DISPATCHED_VERSION_ENV) == wanted or _running_version() == wanted:
+            return cli_main(args)
+        return dispatch_to_version(wanted, args)
+
     # If already delegated into a project binary, execute CLI directly
     if os.environ.get("OT_PROJECT_BINARY_ACTIVE") == "1":
-        from ot.cli import main as cli_main
         return cli_main(args)
 
     effective_start_dir = start_dir if start_dir is not None else _extract_project_dir(args)
@@ -165,19 +300,24 @@ def run_launcher(args: Optional[List[str]] = None, start_dir: Optional[Path | st
         return 0
 
     proj_root = find_project_root(effective_start_dir)
+    sub_idx = _find_subcommand(args)
 
-    # If initializing or no project exists yet, run directly via core cli
-    if not proj_root or (args and args[0] == "init"):
-        from ot.cli import main as cli_main
+    # No project, `init` without --version, or bare help: run this launcher's own code
+    if not proj_root or sub_idx is None or args[sub_idx] == "init":
         return cli_main(args)
 
-    # Check for (or auto-download) project-installed implementation beneath .ot/bin/<version>/
-    project_bin = ensure_project_binary(proj_root)
+    # Run the project's configured version, downloading it if needed. An
+    # invalid or unavailable configured version is an error, never a silent
+    # fallback to whatever version this launcher happens to be.
+    try:
+        project_bin = resolve_project_binary(proj_root)
+    except LauncherError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     if project_bin and not _is_running_binary(project_bin):
         return launch_project_binary(project_bin, args)
 
-    # Fallback to local / environment package implementation
-    from ot.cli import main as cli_main
+    # No configured version and no legacy binary: local / environment package implementation
     return cli_main(args)
 
 

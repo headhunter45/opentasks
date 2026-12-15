@@ -2,9 +2,10 @@
 id: 6c3bcb85-e33f-48a0-ab8c-2273b8f55969
 title: Run the requested Open Tasks version for --version and the configured toolVersion
 type: feature
-status: planned
+status: completed
 size: medium
 created_at: 2026-12-15T09:27:11.706455+00:00
+updated_at: 2026-12-15T09:32:00.544613+00:00
 author:
   name: Tom Hicks
   email: headhunter3@gmail.com
@@ -29,3 +30,10 @@ A configured `system.toolVersion` that is not installed, is invalid, or cannot b
 - [ ] `version`, `init`, and `upgrade` still work in a project whose configured version is broken, so it can be repaired.
 - [ ] `oat` / `oat.bat` wrappers fail clearly instead of silently falling back to another version.
 - [ ] Tests cover dispatch and failure cases.
+
+## Comments
+
+### Comment by Tom Hicks <headhunter3@gmail.com> on 2026-12-15T09:32:00.257473+00:00
+<!-- comment-id: ae5898ab-4e3f-4be6-a2f1-83dd1f737ce8 -->
+
+Implemented launcher dispatch (requested_version/dispatch_to_version), strict resolve_project_binary with LauncherError, wrappers that fail clearly, and upgrade tolerance for an invalid current toolVersion. Tests in tests/test_version_dispatch.py.

@@ -177,6 +177,9 @@ def perform_transactional_upgrade(
         raise UpgradeError(f"Target version '{target_version}' is not a valid semantic version.")
 
     current_version = discover_project_version(root) or "0.0.0"
+    if not is_valid_version(current_version):
+        # A broken toolVersion must not block the upgrade that repairs it.
+        current_version = "0.0.0"
 
     cmp_res = compare_versions(target_version, current_version)
     if cmp_res < 0:

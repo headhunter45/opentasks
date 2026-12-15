@@ -33,20 +33,35 @@ if cfg.is_file():
 if [ -n "$VERSION" ]; then
     BIN="${PROJ_ROOT}/.ot/bin/${VERSION}/ot.zipapp"
     if [ ! -f "$BIN" ]; then
-        python3 - "$PROJ_ROOT" "$VERSION" <<'PYEOF' || true
-import hashlib, json, os, pathlib, shutil, sys, tempfile, urllib.request
+        # Install the configured version (cache, then GitHub Releases). Failure
+        # is fatal: never fall back to running a different version.
+        python3 - "$PROJ_ROOT" "$VERSION" <<'PYEOF' || exit 1
+import hashlib, json, os, pathlib, re, shutil, sys, tempfile, urllib.request
 
 proj_root = pathlib.Path(sys.argv[1]).resolve()
 version = sys.argv[2].strip().lstrip("v")
+
+def fail(msg):
+    print(f"Error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+if not re.match(r"^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$", version):
+    fail(f"Configured toolVersion '{version}' in .ot/config.json is not a valid version. "
+         "Run `ot upgrade --version <version>` to repair it.")
+
 src_dir = proj_root / "src"
 if (src_dir / "ot").is_dir():
     sys.path.insert(0, str(src_dir))
-    from ot.launcher import ensure_project_binary
-    ensure_project_binary(proj_root)
+    from ot.launcher import LauncherError, resolve_project_binary
+    try:
+        resolve_project_binary(proj_root)
+    except LauncherError as e:
+        fail(str(e))
     sys.exit(0)
 
 user_home = pathlib.Path(os.getenv("OT_USER_HOME") or "~/.ot").expanduser().resolve()
 cached_zip = user_home / "versions" / version / "ot.zipapp"
+dest_dir = proj_root / ".ot" / "bin" / version
 
 def sha256_file(p):
     h = hashlib.sha256()
@@ -55,50 +70,55 @@ def sha256_file(p):
             h.update(chunk)
     return h.hexdigest()
 
-if not cached_zip.is_file():
-    base_url = (os.getenv("OT_RELEASE_BASE_URL") or f"https://github.com/{os.getenv('OT_GITHUB_REPO', 'headhunter45/opentasks')}/releases/download").rstrip("/")
-    art_url = f"{base_url}/v{version}/ot-{version}.zipapp"
-    sums_url = f"{base_url}/v{version}/SHA256SUMS"
-    with tempfile.TemporaryDirectory() as td:
-        tmp_bin = pathlib.Path(td) / f"ot-{version}.zipapp"
-        with urllib.request.urlopen(art_url, timeout=15) as r:
-            tmp_bin.write_bytes(r.read())
-        actual_sha = sha256_file(tmp_bin)
-        try:
-            with urllib.request.urlopen(sums_url, timeout=15) as r:
-                for line in r.read().decode("utf-8", errors="replace").splitlines():
-                    parts = line.strip().split()
-                    if len(parts) >= 2 and pathlib.Path(parts[1].lstrip("*")).name in (f"ot-{version}.zipapp", "ot.zipapp"):
-                        if parts[0].lower() != actual_sha.lower():
-                            raise ValueError(f"Checksum mismatch for v{version}")
-                        break
-        except ValueError:
-            raise
-        except Exception:
-            pass
-        try:
-            cached_zip.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(tmp_bin, cached_zip)
-            (cached_zip.parent / "ot-manifest.json").write_text(json.dumps({"version": version, "sha256": actual_sha}, indent=2), encoding="utf-8")
-        except OSError:
-            cached_zip = dest_dir / "ot.zipapp"
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(tmp_bin, cached_zip)
+try:
+    if not cached_zip.is_file():
+        base_url = (os.getenv("OT_RELEASE_BASE_URL") or f"https://github.com/{os.getenv('OT_GITHUB_REPO', 'headhunter45/opentasks')}/releases/download").rstrip("/")
+        art_url = f"{base_url}/v{version}/ot-{version}.zipapp"
+        sums_url = f"{base_url}/v{version}/SHA256SUMS"
+        with tempfile.TemporaryDirectory() as td:
+            tmp_bin = pathlib.Path(td) / f"ot-{version}.zipapp"
+            with urllib.request.urlopen(art_url, timeout=15) as r:
+                tmp_bin.write_bytes(r.read())
+            actual_sha = sha256_file(tmp_bin)
+            try:
+                with urllib.request.urlopen(sums_url, timeout=15) as r:
+                    for line in r.read().decode("utf-8", errors="replace").splitlines():
+                        parts = line.strip().split()
+                        if len(parts) >= 2 and pathlib.Path(parts[1].lstrip("*")).name in (f"ot-{version}.zipapp", "ot.zipapp"):
+                            if parts[0].lower() != actual_sha.lower():
+                                raise ValueError(f"Checksum mismatch for v{version}")
+                            break
+            except ValueError:
+                raise
+            except Exception:
+                pass
+            try:
+                cached_zip.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(tmp_bin, cached_zip)
+                (cached_zip.parent / "ot-manifest.json").write_text(json.dumps({"version": version, "sha256": actual_sha}, indent=2), encoding="utf-8")
+            except OSError:
+                cached_zip = dest_dir / "ot.zipapp"
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(tmp_bin, cached_zip)
 
-dest_dir = proj_root / ".ot" / "bin" / version
-dest_dir.mkdir(parents=True, exist_ok=True)
-dest_zip = dest_dir / "ot.zipapp"
-shutil.copy2(cached_zip, dest_zip)
-dest_zip.chmod(0o755)
-(dest_dir / "ot-manifest.json").write_text(
-    json.dumps({"version": version, "sha256": sha256_file(dest_zip), "artifact_name": "ot.zipapp"}, indent=2),
-    encoding="utf-8",
-)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_zip = dest_dir / "ot.zipapp"
+    if cached_zip.resolve() != dest_zip.resolve():
+        shutil.copy2(cached_zip, dest_zip)
+    dest_zip.chmod(0o755)
+    (dest_dir / "ot-manifest.json").write_text(
+        json.dumps({"version": version, "sha256": sha256_file(dest_zip), "artifact_name": "ot.zipapp"}, indent=2),
+        encoding="utf-8",
+    )
+except Exception as e:
+    fail(f"Open Tasks v{version} (configured in .ot/config.json) is not available: {e}")
 PYEOF
     fi
-    if [ -f "$BIN" ]; then
-        exec python3 "$BIN" "$@"
+    if [ ! -f "$BIN" ]; then
+        echo "Error: Open Tasks v${VERSION} is not installed at ${BIN}." >&2
+        exit 1
     fi
+    exec python3 "$BIN" "$@"
 fi
 
 LEGACY_BIN="${PROJ_ROOT}/.ot/bin/ot.zipapp"
@@ -110,13 +130,23 @@ fi
 """
 
 WRAPPER_SCRIPT_BAT = """@echo off
+setlocal
 set "PROJ_ROOT=%~dp0"
+set "OT_VER="
 for /f "delims=" %%v in ('python -c "import json,pathlib; p=pathlib.Path(r'%PROJ_ROOT%.ot\\config.json'); print(json.loads(p.read_text()).get('system',{}).get('toolVersion','') if p.is_file() else '')" 2^>nul') do set "OT_VER=%%v"
 if defined OT_VER (
     if exist "%PROJ_ROOT%.ot\\bin\\%OT_VER%\\ot.zipapp" (
         python "%PROJ_ROOT%.ot\\bin\\%OT_VER%\\ot.zipapp" %*
-        exit /b %ERRORLEVEL%
+        exit /b
     )
+    rem The global launcher downloads and runs the configured version, or fails clearly.
+    where ot >nul 2>nul
+    if errorlevel 1 (
+        echo Error: Open Tasks v%OT_VER% is not installed in .ot\\bin\\%OT_VER%\\ and no global 'ot' launcher was found to download it. 1>&2
+        exit /b 1
+    )
+    ot -C "%PROJ_ROOT%." %*
+    exit /b
 )
 set "BIN=%PROJ_ROOT%.ot\\bin\\ot.zipapp"
 if exist "%BIN%" (
@@ -124,6 +154,7 @@ if exist "%BIN%" (
 ) else (
     ot %*
 )
+exit /b %ERRORLEVEL%
 """
 
 
