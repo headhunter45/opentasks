@@ -209,3 +209,67 @@ class TestGlobalLauncherUpgrade(_ReleaseTestBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHighestLocalVersion(_ReleaseTestBase):
+    """4c6380: outside a project, run the highest locally available version."""
+
+    def seed_cache(self, version):
+        build_marked_zipapp(self.tmp / "home" / "versions" / version / "ot.zipapp", version)
+
+    def test_requested_version_includes_completion(self):
+        self.assertEqual(requested_version(["completion", "bash", "--version", "0.4.1"]), "0.4.1")
+        self.assertEqual(requested_version(["completion", "-v", "v0.5.0", "zsh"]), "0.5.0")
+
+    def test_cached_versions_sorted_by_semver_precedence(self):
+        from unittest import mock
+        from ot.launcher import cached_versions
+
+        for v in ("0.4.2", "0.5.0-rc.1", "0.10.0", "0.5.0", "banana"):
+            (self.tmp / "home" / "versions" / v).mkdir(parents=True)
+            (self.tmp / "home" / "versions" / v / "ot.zipapp").write_bytes(b"")
+        (self.tmp / "home" / "versions" / "0.9.0").mkdir()  # no zipapp: ignored
+        with mock.patch.dict(os.environ, {"OT_USER_HOME": str(self.tmp / "home")}):
+            self.assertEqual(
+                [v for v, _ in cached_versions()],
+                ["0.10.0", "0.5.0", "0.5.0-rc.1", "0.4.2"],
+            )
+
+    def test_init_without_version_uses_highest_cached_version(self):
+        self.seed_cache("0.2.0")
+        self.seed_cache("0.3.0")
+        proj = self.init_project()
+        self.assertIn("# built-by 0.3.0", (proj / "oat").read_text(encoding="utf-8"))
+        cfg = json.loads((proj / ".ot" / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["system"]["toolVersion"], "0.3.0")
+
+    def test_init_without_version_never_downloads(self):
+        # 0.2.0 is published but not cached: the 0.1.0 launcher runs itself.
+        proj = self.init_project()
+        self.assertIn("# built-by 0.1.0", (proj / "oat").read_text(encoding="utf-8"))
+        self.assertFalse((self.tmp / "home" / "versions").exists())
+
+    def test_launcher_newer_than_cache_runs_itself(self):
+        self.seed_cache("0.0.5")
+        proj = self.init_project()
+        self.assertIn("# built-by 0.1.0", (proj / "oat").read_text(encoding="utf-8"))
+
+    def test_version_outside_project_shows_default(self):
+        self.seed_cache("0.3.0")
+        res = self.ot("version")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Default version:    0.3.0", res.stdout)
+
+    def test_completion_version_downloads_and_runs_it(self):
+        publish_release(self.releases, "0.4.1")
+        res = self.ot("completion", "bash", "--version", "0.4.1")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("complete -F _ot_completion", res.stdout)
+        self.assertTrue((self.tmp / "home" / "versions" / "0.4.1" / "ot.zipapp").is_file())
+
+    def test_completion_version_unavailable_or_too_old_fails(self):
+        for version, expected in (("0.9.9", "0.9.9"), ("0.2.0", "requires Open Tasks 0.4.1")):
+            res = self.ot("completion", "bash", "--version", version)
+            self.assertEqual(res.returncode, 1, f"{res.stdout}\n{res.stderr}")
+            self.assertIn(expected, res.stderr)
+            self.assertNotIn("Traceback", res.stderr)

@@ -140,15 +140,8 @@ class _Context:
 
 
 def _cached_versions() -> List[Candidate]:
-    home = Path(os.getenv("OT_USER_HOME") or "~/.ot").expanduser() / "versions"
-    if not home.is_dir():
-        return []
-    from ot.version import compare_versions, is_valid_version
-    from functools import cmp_to_key
-
-    versions = [p.name for p in home.iterdir() if (p / "ot.zipapp").is_file() and is_valid_version(p.name)]
-    versions.sort(key=cmp_to_key(compare_versions), reverse=True)
-    return [(v, "cached") for v in versions]
+    from ot.launcher import cached_versions
+    return [(v, "cached") for v, _ in cached_versions()]
 
 
 def _values_for(action: argparse.Action, path: List[str], ctx: _Context) -> List[Candidate] | str:
@@ -174,7 +167,7 @@ def _values_for(action: argparse.Action, path: List[str], ctx: _Context) -> List
         return ctx.config_keys()
     if dest == "target" and command == "schema":
         return [("all", ""), ("config", ""), ("work-item", ""), ("meeting", "")]
-    if dest == "version" and path[:1] in (["init"], ["upgrade"]):
+    if dest == "version" and path[:1] in (["init"], ["upgrade"], ["completion"]):
         return _cached_versions()
     if dest in ("directory", "mirror"):
         return DIRS

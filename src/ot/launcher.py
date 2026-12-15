@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from ot.config import load_config, load_json_file
 from ot.discovery import find_project_root
@@ -230,10 +230,16 @@ def _option_value(args: List[str], names: tuple) -> Optional[str]:
     return None
 
 
+# Subcommands whose `--version X` / `-v X` selects the Open Tasks version that runs them.
+VERSIONED_SUBCOMMANDS = ("init", "upgrade", "completion")
+# `ot completion` first shipped in this release.
+COMPLETION_MIN_VERSION = (0, 4, 1)
+
+
 def requested_version(args: List[str]) -> Optional[str]:
-    """Return X for `init --version X` / `upgrade --version X`, else None."""
+    """Return X for `init|upgrade|completion --version X`, else None."""
     idx = _find_subcommand(args)
-    if idx is None or args[idx] not in ("init", "upgrade"):
+    if idx is None or args[idx] not in VERSIONED_SUBCOMMANDS:
         return None
     value = _option_value(args[idx + 1 :], ("--version", "-v"))
     return value.strip().lstrip("v") if value else None
@@ -245,12 +251,83 @@ def _running_version() -> str:
     return running_version(_running_zipapp())
 
 
+def _versions_cache_dir() -> Path:
+    """Return ~/.ot/versions (or $OT_USER_HOME/versions) without creating it."""
+    return Path(os.getenv("OT_USER_HOME") or "~/.ot").expanduser() / "versions"
+
+
+def cached_versions() -> List[Tuple[str, Path]]:
+    """Return (version, zipapp) for every valid version in ~/.ot/versions, highest first."""
+    from functools import cmp_to_key
+    from ot.version import compare_versions, is_valid_version
+
+    home = _versions_cache_dir()
+    if not home.is_dir():
+        return []
+    found = [
+        (p.name, p / "ot.zipapp")
+        for p in home.iterdir()
+        if is_valid_version(p.name) and (p / "ot.zipapp").is_file()
+    ]
+    found.sort(key=cmp_to_key(lambda a, b: compare_versions(a[0], b[0])), reverse=True)
+    return found
+
+
+def highest_local_version() -> Tuple[str, Optional[Path]]:
+    """Return the highest Open Tasks version available without downloading anything.
+
+    Candidates are the running `ot` itself and every `~/.ot/versions/<v>/ot.zipapp`.
+    Prereleases rank by normal semver precedence (0.5.0-rc.1 > 0.4.2, < 0.5.0).
+    The path is None when the running `ot` is (one of) the highest.
+    """
+    from ot.version import compare_versions, is_valid_version
+
+    best, best_path = _running_version(), None
+    for version, path in cached_versions():
+        if not is_valid_version(best) or compare_versions(version, best) > 0:
+            best, best_path = version, path
+        break  # cached_versions() is sorted, so only the first can win
+    return best, best_path
+
+
+def default_local_binary() -> Optional[Tuple[str, Path]]:
+    """Return (version, zipapp) to run outside a project, or None to run this `ot` itself.
+
+    A source checkout (not a zipapp) always runs its own code, so developers
+    are never redirected away from the tree they are working on.
+    """
+    from ot.installation import _running_zipapp
+
+    if _running_zipapp() is None:
+        return None
+    version, path = highest_local_version()
+    if path is None or _is_running_binary(path):
+        return None
+    return version, path
+
+
+def _check_supports(version: str, args: List[str]) -> Optional[str]:
+    """Return an error message if `version` predates the requested subcommand."""
+    from ot.version import parse_semver
+
+    idx = _find_subcommand(args)
+    if idx is not None and args[idx] == "completion":
+        if parse_semver(version)[:3] < COMPLETION_MIN_VERSION:
+            minimum = ".".join(str(n) for n in COMPLETION_MIN_VERSION)
+            return f"`ot completion` requires Open Tasks {minimum} or newer (requested {version})."
+    return None
+
+
 def dispatch_to_version(version: str, args: List[str]) -> int:
     """Run `args` with Open Tasks `version`, fetching it into ~/.ot/versions/ if needed."""
     from ot.version import is_valid_version
 
     if not is_valid_version(version):
         print(f"Error: '{version}' is not a valid Open Tasks version.", file=sys.stderr)
+        return 1
+    unsupported = _check_supports(version, args)
+    if unsupported:
+        print(f"Error: {unsupported}", file=sys.stderr)
         return 1
 
     from ot.upgrade import fetch_version_artifact
@@ -263,6 +340,24 @@ def dispatch_to_version(version: str, args: List[str]) -> int:
         print(f"Error: Open Tasks v{version} is not available: {e}", file=sys.stderr)
         return 1
     return launch_project_binary(artifact, args, {DISPATCHED_VERSION_ENV: version})
+
+
+def _run_completion(binary: Optional[Path], args: List[str], cli_main) -> int:
+    """Answer a `__complete` request with `binary`, falling back to this `ot`.
+
+    Stays silent, and falls back to this launcher's own completer if `binary`
+    is missing, fails, or predates `__complete`.
+    """
+    if binary and not _is_running_binary(binary):
+        env = dict(os.environ, OT_PROJECT_BINARY_ACTIVE="1")
+        res = subprocess.run(
+            [sys.executable, str(binary), *args],
+            env=env, capture_output=True, text=True,
+        )
+        if res.returncode == 0:
+            sys.stdout.write(res.stdout)
+            return 0
+    return cli_main(args)
 
 
 def run_launcher(args: Optional[List[str]] = None, start_dir: Optional[Path | str] = None) -> int:
@@ -297,32 +392,37 @@ def run_launcher(args: Optional[List[str]] = None, start_dir: Optional[Path | st
             print(f"Project root:       {proj_root}")
             print(f"Configured version: {cfg_v or 'Not specified (using default)'}")
             print(f"Installed binary:   {bin_p or 'None (using fallback implementation)'}")
+        else:
+            default = default_local_binary()
+            version = default[0] if default else __version__
+            print(f"Default version:    {version} (highest available locally)")
         return 0
 
     proj_root = find_project_root(effective_start_dir)
     sub_idx = _find_subcommand(args)
 
-    # No project, `init` without --version, `completion` (a version-independent
-    # setup script), or bare help: run this launcher's own code
-    if not proj_root or sub_idx is None or args[sub_idx] in ("init", "completion"):
+    sub = args[sub_idx] if sub_idx is not None else None
+
+    # Outside a project, and for `init` / `completion` without --version, run
+    # the highest version available locally. This never downloads anything.
+    if not proj_root or sub in ("init", "completion"):
+        default = default_local_binary()
+        if sub == "__complete":
+            return _run_completion(default[1] if default else None, args, cli_main)
+        if default is not None and os.environ.get(DISPATCHED_VERSION_ENV) is None:
+            version, path = default
+            return launch_project_binary(path, args, {DISPATCHED_VERSION_ENV: version})
         return cli_main(args)
 
-    # Shell completion: prefer the project's installed version so completions
-    # match it, but never download during a keypress, stay silent, and fall
-    # back to this launcher's own completer if that version is missing or
-    # predates `__complete`.
-    if args[sub_idx] == "__complete":
-        project_bin = find_project_binary(proj_root)
-        if project_bin and not _is_running_binary(project_bin):
-            env = dict(os.environ, OT_PROJECT_BINARY_ACTIVE="1")
-            res = subprocess.run(
-                [sys.executable, str(project_bin), *args],
-                env=env, capture_output=True, text=True,
-            )
-            if res.returncode == 0:
-                sys.stdout.write(res.stdout)
-                return 0
+    # Bare help inside a project: this launcher's own code
+    if sub is None:
         return cli_main(args)
+
+    # Shell completion inside a project: prefer the project's installed
+    # version so completions match it, but never download during a keypress.
+    if sub == "__complete":
+        project_bin = find_project_binary(proj_root)
+        return _run_completion(project_bin, args, cli_main)
 
     # Run the project's configured version, downloading it if needed. An
     # invalid or unavailable configured version is an error, never a silent

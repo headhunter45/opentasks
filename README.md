@@ -38,6 +38,8 @@ eval "$(ot completion zsh)"    # ~/.zshrc
 
 Completion always runs the project's own version, so the setup line never needs updating after an upgrade.
 
+Add `--version X` (for example `ot completion zsh --version 0.4.1`) to emit the script from a specific release, downloading it if needed.
+
 ### Upgrading
 
 ```bash
@@ -47,6 +49,8 @@ ot upgrade --version 0.4.2                 # outside a project: update only the 
 ```
 
 From v0.4.1, the target release runs every upgrade itself, so the project gets that release's binary and wrapper scripts. The global launcher (`~/.local/bin/ot`) is updated only if it is an older Open Tasks zipapp, so it is never downgraded. `ot init --version X` likewise runs release X, downloading it first if needed.
+
+Outside a project, and for `ot init` or `ot completion` without `--version`, `ot` runs the highest version available locally. That is the higher of the launcher itself and any release already downloaded into `~/.ot/versions/`. It never downloads a release unless you ask for one with `--version`. `ot version` shows which version that is.
 
 If you are on v0.4.0 or earlier, update the launcher once by hand. For example, copy a downloaded release over it with `cp ~/.ot/versions/0.4.1/ot.zipapp ~/.local/bin/ot`.
 

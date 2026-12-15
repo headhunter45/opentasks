@@ -1369,6 +1369,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print a shell completion script (eval \"$(ot completion zsh)\")",
     )
     completion_parser.add_argument("shell", choices=["bash", "zsh"], help="Target shell")
+    completion_parser.add_argument(
+        "--version", "-v",
+        help="Emit the script from this Open Tasks version (downloaded if needed)",
+    )
 
     # ot check ...
     check_parser = subparsers.add_parser("check", help="Validate project state and configuration")
