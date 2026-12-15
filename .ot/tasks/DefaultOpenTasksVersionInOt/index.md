@@ -25,13 +25,13 @@ Resolution outside a project becomes: explicit `--version`, then the global defa
 
 ## Design notes
 
-- `system.*` is a protected key namespace (it triggers a warning in the global config). The proposal is **`launcher.toolVersion`**.
-- This config layer is already merged into each project's resolved config. The new key must not affect which version a project uses: inside a project, `.ot/config.json` `system.toolVersion` always wins.
-- Ideally this can be set with `ot config set launcher.toolVersion X --global`.
+- **Decided:** use the same format as `.ot/config.json`, with `system.toolVersion` in `~/.ot/config.json`. Today `system.*` (`configSchemaVersion`, `toolVersion`) is protected and triggers a warning in the global config. This task allows `system.toolVersion` and `system.configSchemaVersion` there, while keeping the rest of `system` and `project` / `paths` protected.
+- The global layer is merged into each project's resolved config. The project's own `.ot/config.json` `system.toolVersion` must always win, and a project with no `toolVersion` must not inherit the global one. The launcher already reads `.ot/config.json` directly, but `ot config get` and `ot check` need the same guarantee.
+- Ideally this can be set with `ot config set system.toolVersion X --global`.
 
 ## Acceptance Criteria
 
-- [ ] `launcher.toolVersion` in the global config selects the version outside a project, downloading it if missing.
+- [ ] `system.toolVersion` in the global config selects the version outside a project, downloading it if missing.
 - [ ] Invalid or unavailable default produces a warning and the normal fallback, never a hard failure.
 - [ ] Settable via `ot config set ... --global`, and the config schema export documents it.
 - [ ] Ignored inside a project, with tests proving it.

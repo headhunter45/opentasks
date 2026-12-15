@@ -19,7 +19,7 @@ tags:
 
 ## Overview
 
-`ot upgrade --version X` run outside a project writes `launcher.toolVersion = X` to `~/.ot/config.json` (from `fd30b0`), downloads X into `~/.ot/versions/`, and keeps updating the global launcher as `54dbcc` does. Inside a project, the behavior is unchanged: it updates `.ot/config.json`.
+`ot upgrade --version X` run outside a project writes `system.toolVersion = X` to `~/.ot/config.json` (from `fd30b0`), downloads X into `~/.ot/versions/`, and keeps updating the global launcher as `54dbcc` does. Inside a project, the behavior is unchanged: it updates `.ot/config.json`.
 
 ## Decisions to confirm
 

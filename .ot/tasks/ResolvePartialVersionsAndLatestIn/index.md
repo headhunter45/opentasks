@@ -26,7 +26,7 @@ tags:
 
 ## Design notes
 
-- Release discovery: list published releases from the GitHub Releases API (`https://api.github.com/repos/<OT_GITHUB_REPO>/releases`, `tag_name`). That needs no change to the release pipeline. An `OT_RELEASES_INDEX_URL` override, pointing at a JSON list of versions, lets tests and mirrors work offline. `--mirror` directories are listed directly.
+- **Decided:** GitHub Releases is the source of truth. Release discovery lists published releases from the GitHub Releases API (`https://api.github.com/repos/<OT_GITHUB_REPO>/releases`, `tag_name`). That needs no change to the release pipeline. An `OT_RELEASES_INDEX_URL` override, pointing at a JSON list of versions, lets tests and mirrors work offline. `--mirror` directories are listed directly.
 - When the network is unavailable, fall back to versions already in `~/.ot/versions/`, and say so.
 - The resolved version is printed before upgrading, e.g. `Resolved 0.4 -> 0.4.3`.
 
