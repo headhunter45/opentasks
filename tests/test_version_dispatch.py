@@ -406,5 +406,135 @@ class TestUpgradeGlobalDefault(_ReleaseTestBase):
         self.assertIsNone(self.global_config())
 
 
+class TestResolveVersionSpec(unittest.TestCase):
+    """595718: partial versions and `latest` resolve to the newest stable release."""
+
+    RELEASES = ["0.3.0", "0.4.0", "0.4.2", "0.4.10", "0.5.0-rc.1", "1.0.0-dev", "1.0.0-rc.2"]
+
+    def setUp(self):
+        from unittest import mock
+
+        self.tmp = Path(tempfile.mkdtemp())
+        index = self.tmp / "releases.json"
+        index.write_text(json.dumps(self.RELEASES), encoding="utf-8")
+        patcher = mock.patch.dict(os.environ, {
+            "OT_RELEASES_INDEX_URL": index.as_uri(),
+            "OT_USER_HOME": str(self.tmp / "home"),
+        })
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def resolve(self, spec, **kw):
+        from ot.upgrade import resolve_version_spec
+        return resolve_version_spec(spec, **kw)
+
+    def test_partial_and_latest_pick_newest_stable(self):
+        self.assertEqual(self.resolve("0")[0], "0.4.10")
+        self.assertEqual(self.resolve("0.4")[0], "0.4.10")
+        self.assertEqual(self.resolve("v0.3")[0], "0.3.0")
+        self.assertEqual(self.resolve("latest")[0], "0.4.10")
+
+    def test_full_versions_are_used_exactly(self):
+        self.assertEqual(self.resolve("0.5.0-rc.1"), ("0.5.0-rc.1", None))
+        self.assertEqual(self.resolve("9.9.9"), ("9.9.9", None))
+
+    def test_prerelease_only_series_and_no_match_fail(self):
+        from ot.upgrade import UpgradeError
+        for spec in ("0.5", "1", "2"):
+            with self.assertRaises(UpgradeError):
+                self.resolve(spec)
+        with self.assertRaises(UpgradeError):
+            self.resolve("banana")
+
+    def test_github_release_objects_and_drafts(self):
+        index = self.tmp / "gh.json"
+        index.write_text(json.dumps([
+            {"tag_name": "v0.6.0", "draft": True},
+            {"tag_name": "v0.5.1", "draft": False, "prerelease": False},
+            {"tag_name": "v0.5.2-rc.1", "prerelease": True},
+        ]), encoding="utf-8")
+        os.environ["OT_RELEASES_INDEX_URL"] = index.as_uri()
+        self.assertEqual(self.resolve("latest")[0], "0.5.1")
+
+    def test_unreachable_list_falls_back_to_cache(self):
+        from ot.upgrade import UpgradeError
+        os.environ["OT_RELEASES_INDEX_URL"] = (self.tmp / "missing.json").as_uri()
+        with self.assertRaises(UpgradeError) as cm:
+            self.resolve("0.4")
+        self.assertIn("no versions are cached", str(cm.exception))
+
+        for v in ("0.4.1", "0.4.3-rc.1"):
+            (self.tmp / "home" / "versions" / v).mkdir(parents=True)
+            (self.tmp / "home" / "versions" / v / "ot.zipapp").write_bytes(b"")
+        version, note = self.resolve("0.4")
+        self.assertEqual(version, "0.4.1")
+        self.assertIn("already downloaded", note)
+
+    def test_mirror_versions_are_candidates(self):
+        mirror = self.tmp / "mirror"
+        mirror.mkdir()
+        (mirror / "ot-0.4.11.zipapp").write_bytes(b"")
+        self.assertEqual(self.resolve("0.4", mirror_dir=mirror)[0], "0.4.11")
+
+
+class TestUpgradePartialVersions(_ReleaseTestBase):
+    """595718 end to end: `ot upgrade --version X.Y` / `--latest`, in and out of a project."""
+
+    def setUp(self):
+        super().setUp()
+        publish_release(self.releases, "0.3.0")
+        publish_release(self.releases, "0.3.1")
+        index = self.tmp / "releases.json"
+        index.write_text(json.dumps(["0.2.0", "0.3.0", "0.3.1", "0.4.0-rc.1"]), encoding="utf-8")
+        self.env["OT_RELEASES_INDEX_URL"] = index.as_uri()
+
+    def config_version(self, path):
+        return json.loads(path.read_text(encoding="utf-8"))["system"]["toolVersion"]
+
+    def test_partial_version_in_a_project(self):
+        proj = self.init_project()
+        res = self.ot("upgrade", "--version", "0.3", "--no-launcher", cwd=proj)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertIn("Resolved 0.3 -> 0.3.1", res.stderr)
+        self.assertEqual(self.config_version(proj / ".ot" / "config.json"), "0.3.1")
+        self.assertIn("# built-by 0.3.1", (proj / "oat").read_text(encoding="utf-8"))
+
+    def test_latest_via_oat_skips_prereleases(self):
+        proj = self.init_project()
+        res = self.run_cmd([str(proj / "oat"), "upgrade", "--latest", "--no-launcher"], proj)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertIn("Resolved --latest -> 0.3.1", res.stderr)
+        self.assertEqual(self.config_version(proj / ".ot" / "config.json"), "0.3.1")
+
+    def test_latest_outside_a_project_sets_global_default(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        res = self.ot("upgrade", "--latest", cwd=outside)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertEqual(self.config_version(self.tmp / "home" / "config.json"), "0.3.1")
+        from ot.packaging import read_zipapp_version
+        self.assertEqual(read_zipapp_version(self.global_ot), "0.3.1")
+
+    def test_init_accepts_partial_version(self):
+        proj = self.tmp / "fresh"
+        proj.mkdir()
+        res = self.ot("init", str(proj), "--version", "0.2", cwd=proj)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertIn("# built-by 0.2.0", (proj / "oat").read_text(encoding="utf-8"))
+
+    def test_errors(self):
+        for argv, expected in (
+            (("upgrade", "--version", "0.9"), "No stable release matching '0.9'"),
+            (("upgrade", "--version", "0.4"), "No stable release matching '0.4'"),
+            (("upgrade", "--latest", "--version", "0.3.1"), "not allowed with"),
+            (("upgrade",), "one of the arguments"),
+        ):
+            res = self.ot(*argv)
+            self.assertNotEqual(res.returncode, 0, argv)
+            self.assertIn(expected, res.stderr, argv)
+            self.assertNotIn("Traceback", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

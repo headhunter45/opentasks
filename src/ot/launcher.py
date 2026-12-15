@@ -245,6 +245,60 @@ def requested_version(args: List[str]) -> Optional[str]:
     return value.strip().lstrip("v") if value else None
 
 
+def resolve_requested_version(args: List[str]) -> Tuple[Optional[str], List[str]]:
+    """Return (version, args) for a versioned subcommand, resolving partial versions.
+
+    `--version X` / `--version X.Y` (and `upgrade --latest`) resolve to the
+    newest matching stable release, and `args` is rewritten to name that full
+    version, so the version it is dispatched to never has to resolve it again
+    (or even know about `--latest`). Prints `Resolved X -> X.Y.Z` to stderr.
+    Raises on resolution failure.
+    """
+    idx = _find_subcommand(args)
+    if idx is None or args[idx] not in VERSIONED_SUBCOMMANDS:
+        return None, args
+    rest = args[idx + 1 :]
+    latest = args[idx] == "upgrade" and "--latest" in rest
+    value = requested_version(args)
+    if latest and value is not None:
+        return None, args  # argparse reports the conflict
+    spec = "latest" if latest else value
+    if spec is None:
+        return None, args
+
+    from ot.upgrade import is_version_spec, resolve_version_spec
+
+    if not is_version_spec(spec):
+        return spec, args  # a full (or invalid) version: used exactly as written
+    mirror = _option_value(rest, ("--mirror", "-m"))
+    resolved, note = resolve_version_spec(spec, mirror_dir=mirror)
+    if note:
+        print(f"Warning: {note}", file=sys.stderr)
+    label = "--latest" if latest else spec
+    print(f"Resolved {label} -> {resolved}", file=sys.stderr)
+
+    new_rest: List[str] = []
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "--latest" and latest:
+            i += 1
+            continue
+        if arg in ("--version", "-v") and i + 1 < len(rest):
+            new_rest += [arg, resolved]
+            i += 2
+            continue
+        if arg.startswith("--version="):
+            new_rest.append(f"--version={resolved}")
+            i += 1
+            continue
+        new_rest.append(arg)
+        i += 1
+    if latest:
+        new_rest += ["--version", resolved]
+    return resolved, args[: idx + 1] + new_rest
+
+
 def _running_version() -> str:
     from ot.installation import _running_version as running_version, _running_zipapp
 
@@ -433,7 +487,11 @@ def run_launcher(args: Optional[List[str]] = None, start_dir: Optional[Path | st
 
     # `init --version X` / `upgrade --version X` always run with X's own code,
     # inside or outside a project, so X writes its own binary and wrappers.
-    wanted = requested_version(args)
+    try:
+        wanted, args = resolve_requested_version(args)
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     if wanted is not None:
         if os.environ.get(DISPATCHED_VERSION_ENV) == wanted or _running_version() == wanted:
             return cli_main(args)

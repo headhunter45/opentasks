@@ -6,6 +6,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -31,6 +32,16 @@ from ot.version import (
     discover_project_version,
     is_valid_version,
 )
+
+
+# `X` or `X.Y`: resolved to the newest stable release in that series.
+PARTIAL_VERSION_PATTERN = re.compile(r"^\d+(\.\d+)?$")
+LATEST = "latest"
+
+
+def is_version_spec(spec: str) -> bool:
+    """Return True for a partial version (`X`, `X.Y`) or `latest`, which need resolving."""
+    return spec == LATEST or bool(PARTIAL_VERSION_PATTERN.match(spec))
 
 
 class UpgradeError(RuntimeError):
@@ -380,3 +391,49 @@ def perform_transactional_upgrade(
         "template_changes": template_changes,
         "message": msg,
     }
+
+
+def resolve_version_spec(spec: str, mirror_dir: Optional[Path | str] = None) -> Tuple[str, Optional[str]]:
+    """Resolve `X`, `X.Y` or `latest` to the newest matching stable release.
+
+    A full version (including a prerelease such as `0.5.0-rc.1`) is returned
+    unchanged. Prereleases are never chosen. Published releases come from
+    GitHub Releases (plus any `--mirror` directory). If the release list
+    can't be fetched, versions already in ~/.ot/versions/ are used instead and
+    a note says so. Returns (version, note); raises UpgradeError if nothing matches.
+    """
+    from ot.cache import DownloadError, list_mirror_versions, list_release_versions
+    from ot.version import compare_versions, parse_semver
+
+    spec = spec.strip().lstrip("v")
+    if is_valid_version(spec):
+        return spec, None
+    if not is_version_spec(spec):
+        raise UpgradeError(f"'{spec}' is not a valid Open Tasks version.")
+
+    note: Optional[str] = None
+    effective_mirror = mirror_dir or os.getenv("OT_MIRROR_DIR")
+    try:
+        candidates = list_release_versions()
+    except DownloadError as e:
+        from ot.launcher import cached_versions
+
+        candidates = [v for v, _ in cached_versions()]
+        note = f"Could not reach the release list ({e}); using versions already downloaded."
+        if not candidates and not effective_mirror:
+            raise UpgradeError(f"Could not resolve '{spec}': {e}, and no versions are cached.") from e
+    if effective_mirror and Path(effective_mirror).is_dir():
+        candidates = list(candidates) + list_mirror_versions(effective_mirror)
+
+    wanted = [] if spec == LATEST else [int(n) for n in spec.split(".")]
+    best: Optional[str] = None
+    for v in set(candidates):
+        major, minor, patch, pre = parse_semver(v)
+        if pre or [major, minor][: len(wanted)] != wanted:
+            continue
+        if best is None or compare_versions(v, best) > 0:
+            best = v
+    if best is None:
+        what = "stable release" if spec == LATEST else f"stable release matching '{spec}'"
+        raise UpgradeError(f"No {what} found.")
+    return best, note

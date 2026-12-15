@@ -45,6 +45,8 @@ Add `--version X` (for example `ot completion zsh --version 0.4.1`) to emit the 
 ```bash
 ot upgrade --version 0.4.2                 # upgrade this project, its oat / oat.bat, and the global ot launcher
 ot upgrade --version 0.4.2 --no-launcher   # leave the global launcher alone
+ot upgrade --version 0.4                   # newest stable 0.4.x release (also: --version 0 for 0.x.y)
+ot upgrade --latest                        # newest stable release (never a -rc / -dev prerelease)
 ot upgrade --version 0.4.2                 # outside a project: set the default version and update the launcher
 ```
 

@@ -801,7 +801,21 @@ def _set_global_default_version(args: argparse.Namespace) -> int:
 
 def cmd_upgrade(args: argparse.Namespace, config: Config) -> int:
     """Upgrade the project, or outside a project the default version, then the global launcher."""
-    from ot.upgrade import fetch_version_artifact, update_global_launcher
+    from ot.upgrade import fetch_version_artifact, is_version_spec, resolve_version_spec, update_global_launcher
+
+    # The launcher normally resolves X / X.Y / --latest before dispatching;
+    # resolve here too when the CLI is run directly.
+    spec = "latest" if getattr(args, "latest", False) else args.version.strip().lstrip("v")
+    if is_version_spec(spec):
+        try:
+            resolved, note = resolve_version_spec(spec, mirror_dir=args.mirror)
+        except Exception as e:
+            print(f"Upgrade failed: {e}", file=sys.stderr)
+            return 1
+        if note:
+            print(f"Warning: {note}", file=sys.stderr)
+        print(f"Resolved {'--latest' if spec == 'latest' else spec} -> {resolved}", file=sys.stderr)
+        args.version = resolved
 
     if config.project_root:
         try:
@@ -1390,7 +1404,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ot upgrade ...
     upgrade_parser = subparsers.add_parser("upgrade", help="Upgrade the project (or, outside a project, the default version) and the global ot launcher")
-    upgrade_parser.add_argument("--version", "-v", required=True, help="Target version to upgrade to")
+    upgrade_target = upgrade_parser.add_mutually_exclusive_group(required=True)
+    upgrade_target.add_argument(
+        "--version", "-v",
+        help="Target version: X.Y.Z exactly, or X / X.Y for the newest stable release in that series",
+    )
+    upgrade_target.add_argument("--latest", action="store_true", help="Upgrade to the newest stable release")
     upgrade_parser.add_argument("--mirror", "-m", help="Directory containing pre-packaged version artifacts")
     upgrade_parser.add_argument("--dry-run", action="store_true", help="Validate without applying changes")
     upgrade_parser.add_argument(

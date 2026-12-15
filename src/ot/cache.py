@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Optional
+from typing import List, Optional
 import urllib.error
 import urllib.request
 
@@ -173,3 +173,71 @@ def download_version_artifact(
             expected_sha = None
 
         return cache_version_artifact(clean_ver, tmp_bin, expected_sha256=expected_sha)
+
+
+def _versions_from_index(data: object) -> List[str]:
+    """Extract versions from a releases index: a list of version strings or GitHub release objects."""
+    versions: List[str] = []
+    if not isinstance(data, list):
+        raise ValueError("release index is not a JSON list")
+    for item in data:
+        if isinstance(item, dict):
+            if item.get("draft"):
+                continue
+            item = item.get("tag_name")
+        if isinstance(item, str):
+            clean = item.strip().lstrip("v")
+            if is_valid_version(clean):
+                versions.append(clean)
+    return versions
+
+
+def list_release_versions(timeout: float = 10.0) -> List[str]:
+    """List published Open Tasks versions (GitHub Releases is the source of truth).
+
+    `OT_RELEASES_INDEX_URL` may point at a JSON list of versions (or of GitHub
+    release objects) instead, for tests and offline mirrors. Raises
+    DownloadError if the list cannot be fetched.
+    """
+    if os.getenv("OT_OFFLINE") == "1":
+        raise DownloadError("offline mode (OT_OFFLINE=1)")
+
+    index_url = os.getenv("OT_RELEASES_INDEX_URL")
+    if index_url:
+        urls = [index_url]
+    else:
+        repo = os.getenv("OT_GITHUB_REPO", DEFAULT_GITHUB_REPO)
+        urls = [f"https://api.github.com/repos/{repo}/releases?per_page=100&page={n}" for n in range(1, 11)]
+
+    versions: List[str] = []
+    for url in urls:
+        request = urllib.request.Request(
+            url, headers={"Accept": "application/vnd.github+json", "User-Agent": "open-tasks-ot"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            e.close()
+            raise DownloadError(f"Could not list Open Tasks releases from {url}: {e}") from e
+        except Exception as e:
+            raise DownloadError(f"Could not list Open Tasks releases from {url}: {e}") from e
+        try:
+            page = _versions_from_index(data)
+        except ValueError as e:
+            raise DownloadError(f"Could not list Open Tasks releases from {url}: {e}") from e
+        versions.extend(page)
+        if index_url or not data:
+            break
+    return versions
+
+
+def list_mirror_versions(mirror_dir: Path | str) -> List[str]:
+    """List versions available in a --mirror directory (`ot-X.zipapp` or `v/X/ot-X.zipapp`)."""
+    m = Path(mirror_dir)
+    found = set()
+    for p in list(m.glob("ot-*.zipapp")) + list(m.glob("v/*/ot-*.zipapp")):
+        v = p.name[len("ot-"):-len(".zipapp")]
+        if is_valid_version(v):
+            found.add(v)
+    return sorted(found)

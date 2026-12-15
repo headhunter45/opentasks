@@ -2,10 +2,10 @@
 id: 59571847-f49c-4445-b582-981da00df186
 title: Resolve partial versions and --latest in ot upgrade
 type: feature
-status: planned
+status: completed
 size: medium
 created_at: 2026-12-15T10:31:02.970493+00:00
-updated_at: 2026-12-15T10:31:25.428020+00:00
+updated_at: 2026-12-15T12:39:42.520095+00:00
 author:
   name: Tom Hicks
   email: headhunter3@gmail.com
@@ -32,9 +32,16 @@ tags:
 
 ## Acceptance Criteria
 
-- [ ] `--version X` and `--version X.Y` resolve to the newest matching stable release.
-- [ ] `--latest` resolves to the newest stable release. It is mutually exclusive with `--version`, and one of the two is required.
-- [ ] Prereleases are never chosen by partial or `--latest` resolution.
-- [ ] Works inside a project (project config) and outside (global default).
-- [ ] Clear errors when nothing matches or the release list can't be fetched and nothing is cached.
-- [ ] Tests (offline index), README, and ADR-0015 updated.
+- [x] `--version X` and `--version X.Y` resolve to the newest matching stable release.
+- [x] `--latest` resolves to the newest stable release. It is mutually exclusive with `--version`, and one of the two is required.
+- [x] Prereleases are never chosen by partial or `--latest` resolution.
+- [x] Works inside a project (project config) and outside (global default).
+- [x] Clear errors when nothing matches or the release list can't be fetched and nothing is cached.
+- [x] Tests (offline index), README, and ADR-0015 updated.
+
+## Comments
+
+### Comment by Tom Hicks <headhunter3@gmail.com> on 2026-12-15T12:39:42.228171+00:00
+<!-- comment-id: 637b271e-1a3c-4137-a8f9-785b9038a448 -->
+
+Implemented: list_release_versions / list_mirror_versions (src/ot/cache.py) read the GitHub Releases API (paginated, drafts skipped) or OT_RELEASES_INDEX_URL; resolve_version_spec (src/ot/upgrade.py) picks the newest stable match for X / X.Y / latest, falling back to ~/.ot/versions with a warning when the list is unreachable. The launcher's resolve_requested_version resolves before dispatch, prints 'Resolved X -> X.Y.Z' to stderr and rewrites args to the full version (so the target never needs --latest); cmd_upgrade also resolves when run directly. upgrade --version/--latest are a required mutually exclusive group. Partial versions also work for init and completion. Verified against the live API (latest -> 0.4.0). Tests: TestResolveVersionSpec, TestUpgradePartialVersions. README, ADR-0015 updated.
