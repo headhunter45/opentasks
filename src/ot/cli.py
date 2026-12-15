@@ -759,14 +759,49 @@ def _should_update_launcher(args: argparse.Namespace) -> bool:
     return _running_zipapp() is not None or bool(os.getenv("OT_LAUNCHER_PATH"))
 
 
-def cmd_upgrade(args: argparse.Namespace, config: Config) -> int:
-    """Upgrade the project (if any) and the global launcher to the target version."""
-    from ot.upgrade import fetch_version_artifact, update_global_launcher
+def _set_global_default_version(args: argparse.Namespace) -> int:
+    """Outside a project: download X and make it the default (system.toolVersion in ~/.ot/config.json)."""
+    from ot.config import get_global_config_path, set_config_key
+    from ot.launcher import global_default_version
+    from ot.upgrade import fetch_version_artifact
+    from ot.version import compare_versions, is_valid_version
 
-    update_launcher = _should_update_launcher(args)
-    if not config.project_root and not update_launcher:
-        print("Error: No Open Tasks project found (.ot).", file=sys.stderr)
+    target = args.version.strip().lstrip("v")
+    if not is_valid_version(target):
+        print(f"Upgrade failed: '{target}' is not a valid Open Tasks version.", file=sys.stderr)
         return 1
+    path = get_global_config_path()
+    current = global_default_version()
+    if current is not None and not is_valid_version(current):
+        current = None  # a broken default must not block the upgrade that repairs it
+
+    if current is not None and compare_versions(target, current) < 0 and not getattr(args, "force", False):
+        print(
+            f"Upgrade failed: {target} is older than the default version {current} ({path}). "
+            "Pass --force to set an older default.",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        fetch_version_artifact(target, mirror_dir=args.mirror)
+    except Exception as e:
+        print(f"Upgrade failed: {e}", file=sys.stderr)
+        return 1
+
+    if current == target:
+        print(f"Default version is already {target} ({path}).")
+    elif args.dry_run:
+        print(f"Would set the default version to {target} in {path} (currently {current or 'not set'}).")
+    else:
+        set_config_key(None, "system.toolVersion", target, scope="global")
+        print(f"Default version set to {target} in {path} (was {current or 'not set'}).")
+    return 0
+
+
+def cmd_upgrade(args: argparse.Namespace, config: Config) -> int:
+    """Upgrade the project, or outside a project the default version, then the global launcher."""
+    from ot.upgrade import fetch_version_artifact, update_global_launcher
 
     if config.project_root:
         try:
@@ -780,20 +815,21 @@ def cmd_upgrade(args: argparse.Namespace, config: Config) -> int:
         except Exception as e:
             print(f"Upgrade failed: {e}", file=sys.stderr)
             return 1
+    else:
+        ret = _set_global_default_version(args)
+        if ret != 0:
+            return ret
 
-    if not update_launcher:
+    if not _should_update_launcher(args):
         return 0
 
     try:
         artifact = fetch_version_artifact(args.version, mirror_dir=args.mirror)
         launcher_res = update_global_launcher(args.version, artifact, dry_run=args.dry_run)
     except Exception as e:
-        print(f"Warning: {e}" if config.project_root else f"Upgrade failed: {e}", file=sys.stderr)
-        return 0 if config.project_root else 1
+        print(f"Warning: {e}", file=sys.stderr)
+        return 0
 
-    if launcher_res["status"] == "not_found" and not config.project_root:
-        print("Error: No Open Tasks project (.ot) or global `ot` launcher found to upgrade.", file=sys.stderr)
-        return 1
     if launcher_res["status"] != "not_found":
         print(launcher_res["message"])
     return 0
@@ -1353,7 +1389,7 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument("--no-wrappers", action="store_true", help="Skip creating oat / oat.bat scripts")
 
     # ot upgrade ...
-    upgrade_parser = subparsers.add_parser("upgrade", help="Upgrade the project and the global ot launcher")
+    upgrade_parser = subparsers.add_parser("upgrade", help="Upgrade the project (or, outside a project, the default version) and the global ot launcher")
     upgrade_parser.add_argument("--version", "-v", required=True, help="Target version to upgrade to")
     upgrade_parser.add_argument("--mirror", "-m", help="Directory containing pre-packaged version artifacts")
     upgrade_parser.add_argument("--dry-run", action="store_true", help="Validate without applying changes")

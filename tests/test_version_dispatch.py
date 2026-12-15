@@ -175,7 +175,7 @@ class TestGlobalLauncherUpgrade(_ReleaseTestBase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.launcher_version(), "0.1.0")
 
-    def test_upgrade_outside_project_updates_only_launcher(self):
+    def test_upgrade_outside_project_updates_launcher_not_a_project(self):
         outside = self.tmp / "outside"
         outside.mkdir()
         res = self.ot("upgrade", "--version", "0.2.0", cwd=outside)
@@ -206,9 +206,6 @@ class TestGlobalLauncherUpgrade(_ReleaseTestBase):
         self.assertIn("not an Open Tasks zipapp", res.stdout)
         self.assertTrue(script.read_text(encoding="utf-8").startswith("#!/bin/sh"))
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestHighestLocalVersion(_ReleaseTestBase):
@@ -340,3 +337,74 @@ class TestGlobalDefaultVersion(_ReleaseTestBase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("complete -F _ot_completion", res.stdout)
         self.assertIn("requires Open Tasks 0.4.1", res.stderr)
+
+
+class TestUpgradeGlobalDefault(_ReleaseTestBase):
+    """c21256: `ot upgrade --version X` outside a project sets the global default version."""
+
+    def global_config(self):
+        path = self.tmp / "home" / "config.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+    def outside(self):
+        d = self.tmp / "outside"
+        d.mkdir(exist_ok=True)
+        return d
+
+    def test_sets_default_downloads_and_updates_launcher(self):
+        res = self.ot("upgrade", "--version", "0.2.0", cwd=self.outside())
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertIn("Default version set to 0.2.0", res.stdout)
+        self.assertEqual(self.global_config(), {"system": {"toolVersion": "0.2.0"}})
+        self.assertTrue((self.tmp / "home" / "versions" / "0.2.0" / "ot.zipapp").is_file())
+        from ot.packaging import read_zipapp_version
+        self.assertEqual(read_zipapp_version(self.global_ot), "0.2.0")
+
+        res = self.ot("upgrade", "--version", "0.2.0", cwd=self.outside())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("already 0.2.0", res.stdout)
+
+    def test_no_launcher_still_sets_default(self):
+        res = self.ot("upgrade", "--version", "0.2.0", "--no-launcher", cwd=self.outside())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.global_config(), {"system": {"toolVersion": "0.2.0"}})
+        from ot.packaging import read_zipapp_version
+        self.assertEqual(read_zipapp_version(self.global_ot), "0.1.0")
+
+    def test_dry_run_writes_nothing(self):
+        res = self.ot("upgrade", "--version", "0.2.0", "--dry-run", cwd=self.outside())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Would set the default version to 0.2.0", res.stdout)
+        self.assertIsNone(self.global_config())
+        from ot.packaging import read_zipapp_version
+        self.assertEqual(read_zipapp_version(self.global_ot), "0.1.0")
+
+    def test_unavailable_version_changes_nothing(self):
+        res = self.ot("upgrade", "--version", "0.9.9", cwd=self.outside())
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("0.9.9", res.stderr)
+        self.assertIsNone(self.global_config())
+
+    def test_downgrade_requires_force(self):
+        publish_release(self.releases, "0.3.0")
+        self.assertEqual(self.ot("upgrade", "--version", "0.3.0", "--no-launcher", cwd=self.outside()).returncode, 0)
+        res = self.ot("upgrade", "--version", "0.2.0", "--no-launcher", cwd=self.outside())
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("Pass --force", res.stderr)
+        self.assertEqual(self.global_config()["system"]["toolVersion"], "0.3.0")
+
+        res = self.ot("upgrade", "--version", "0.2.0", "--no-launcher", "--force", cwd=self.outside())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.global_config()["system"]["toolVersion"], "0.2.0")
+
+    def test_inside_project_leaves_global_default_alone(self):
+        proj = self.init_project()
+        res = self.ot("upgrade", "--version", "0.2.0", cwd=proj)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        cfg = json.loads((proj / ".ot" / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["system"]["toolVersion"], "0.2.0")
+        self.assertIsNone(self.global_config())
+
+
+if __name__ == "__main__":
+    unittest.main()
