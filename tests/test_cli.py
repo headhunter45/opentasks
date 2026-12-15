@@ -693,5 +693,70 @@ class TestTaskAllowedValues(unittest.TestCase):
         self.assertNotIn("Statuses (", out)
 
 
+
+class TestTaskFind(unittest.TestCase):
+    """e78e2b: `ot task find <text>` across titles, descriptions and comments."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        sample_src = Path(__file__).resolve().parent.parent / "examples" / "sample-project"
+        shutil.copytree(sample_src, self.root, dirs_exist_ok=True)
+        self.run_main("task", "create", "Zebra Title Task", "--overview", "plain overview", "--no-edit", "--force")
+        self.run_main("task", "create", "Second Item", "--overview", "Mentions ZEBRA here", "--type", "bug",
+                      "--no-edit", "--force")
+        self.run_main("task", "create", "Third Item", "--overview", "nothing", "--status", "planned",
+                      "--no-edit", "--force")
+        self.run_main("task", "comment", "Third Item", "a zebra in the comments", "--force")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            ret = main(["-C", str(self.root), *args])
+        return ret, out.getvalue(), err.getvalue()
+
+    def found(self, *args):
+        ret, out, err = self.run_main("task", "find", *args, "--json")
+        self.assertEqual(ret, 0, err)
+        return {d["title"]: d["matched_in"] for d in json.loads(out)}
+
+    def test_searches_all_fields_case_insensitively_by_default(self):
+        self.assertEqual(self.found("zebra"), {
+            "Zebra Title Task": ["title"],
+            "Second Item": ["description"],
+            "Third Item": ["comments"],
+        })
+
+    def test_field_flags_restrict_and_combine(self):
+        self.assertEqual(list(self.found("zebra", "--title")), ["Zebra Title Task"])
+        self.assertEqual(list(self.found("zebra", "--description")), ["Second Item"])
+        self.assertEqual(list(self.found("zebra", "--comments")), ["Third Item"])
+        self.assertEqual(sorted(self.found("zebra", "--title", "--comments")), ["Third Item", "Zebra Title Task"])
+
+    def test_description_does_not_match_the_title_heading(self):
+        self.assertEqual(self.found("Zebra Title", "--description"), {})
+
+    def test_multi_word_text_and_list_filters(self):
+        self.assertEqual(list(self.found("in", "the", "comments")), ["Third Item"])
+        self.assertEqual(list(self.found("zebra", "--type", "bug")), ["Second Item"])
+        self.assertEqual(list(self.found("zebra", "-s", "planned")), ["Third Item"])
+
+    def test_table_output_and_no_matches(self):
+        ret, out, _ = self.run_main("task", "find", "zebra")
+        self.assertEqual(ret, 0)
+        self.assertIn("ID       Title", out)
+        self.assertIn("Zebra Title Task", out)
+        ret, out, _ = self.run_main("task", "find", "okapi", "--title")
+        self.assertEqual(ret, 0)
+        self.assertIn('No work items match "okapi" in title.', out)
+
+    def test_invalid_status_filter_fails(self):
+        ret, _, err = self.run_main("task", "find", "zebra", "-s", "bogus")
+        self.assertEqual(ret, 1)
+        self.assertIn("Invalid status filter", err)
+
+
 if __name__ == "__main__":
     unittest.main()

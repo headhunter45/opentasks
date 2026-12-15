@@ -88,11 +88,8 @@ def format_task_row(short_id: str, item: WorkItem, total_width: int = 120) -> st
     return f"{short_id:<8} {title_str:<{title_width}} {type_display:<12} {status_display:<12}"
 
 
-def cmd_task_list(args: argparse.Namespace, config: Config) -> int:
-    """List WorkItems in project."""
-    index = load_index(config.project_root)
-
-    # Validate --type filter tokens against allowed types
+def _validate_list_filters(index, args: argparse.Namespace, config: Config) -> bool:
+    """Check --type / --status filter tokens against the configured values; print an error if invalid."""
     type_tokens = index._normalize_filter_values(getattr(args, "type", None))
     valid_types = list(config.work_item_types.keys()) if config.work_item_types else []
     if type_tokens and valid_types:
@@ -103,9 +100,8 @@ def cmd_task_list(args: argparse.Namespace, config: Config) -> int:
                     f"Error: Invalid type filter '{tok}'. Allowed types: {', '.join(valid_types)}",
                     file=sys.stderr,
                 )
-                return 1
+                return False
 
-    # Validate --status filter tokens against allowed statuses
     status_tokens = index._normalize_filter_values(getattr(args, "status", None))
     valid_statuses = list(config.work_item_statuses.keys()) if config.work_item_statuses else []
     if status_tokens and valid_statuses:
@@ -116,17 +112,41 @@ def cmd_task_list(args: argparse.Namespace, config: Config) -> int:
                     f"Error: Invalid status filter '{tok}'. Allowed statuses: {', '.join(valid_statuses)}",
                     file=sys.stderr,
                 )
-                return 1
+                return False
+    return True
 
-    items = index.filter(
+
+def _filter_items(index, args: argparse.Namespace, title=None) -> List[WorkItem]:
+    """Apply the shared `ot task list` field filters."""
+    return index.filter(
         item_id=getattr(args, "id", None),
-        title=getattr(args, "title", None),
-        item_type=args.type,
-        status=args.status,
-        size=args.size,
-        tag=args.tag,
-        author_name=args.author,
+        title=title,
+        item_type=getattr(args, "type", None),
+        status=getattr(args, "status", None),
+        size=getattr(args, "size", None),
+        tag=getattr(args, "tag", None),
+        author_name=getattr(args, "author", None),
     )
+
+
+def _print_task_table(items: List[WorkItem], index, args: argparse.Namespace, config: Config) -> None:
+    """Print WorkItems in the `ot task list` table format."""
+    total_width = resolve_output_width(args, config)
+    title_width = max(20, total_width - 35)
+    print(f"{'ID':<8} {'Title':<{title_width}} {'Type':<12} {'Status':<12}")
+    print(f"{'-'*8} {'-'*title_width} {'-'*12} {'-'*12}")
+    for item in items:
+        print(format_task_row(index.get_short_id(item.id), item, total_width=total_width))
+
+
+def cmd_task_list(args: argparse.Namespace, config: Config) -> int:
+    """List WorkItems in project."""
+    index = load_index(config.project_root)
+
+    if not _validate_list_filters(index, args, config):
+        return 1
+
+    items = _filter_items(index, args, title=getattr(args, "title", None))
 
     pos_id_tokens = index._normalize_filter_values(getattr(args, "ids", None))
     unmatched_ids: List[str] = []
@@ -168,19 +188,70 @@ def cmd_task_list(args: argparse.Namespace, config: Config) -> int:
             print("No work items found.")
             return 0
     else:
-        total_width = resolve_output_width(args, config)
-        title_width = max(20, total_width - 35)
-        header = f"{'ID':<8} {'Title':<{title_width}} {'Type':<12} {'Status':<12}"
-        divider = f"{'-'*8} {'-'*title_width} {'-'*12} {'-'*12}"
-        print(header)
-        print(divider)
-        for item in items:
-            short_id = index.get_short_id(item.id)
-            print(format_task_row(short_id, item, total_width=total_width))
+        _print_task_table(items, index, args, config)
 
     if unmatched_ids:
         print(f"Error: Task ID(s) not found: {', '.join(unmatched_ids)}", file=sys.stderr)
         return 1
+    return 0
+
+
+FIND_FIELDS = ("title", "description", "comments")
+
+
+def _description_text(item: WorkItem) -> str:
+    """Return the WorkItem body without its leading `# <title>` heading."""
+    lines = item.body.lstrip().splitlines()
+    if lines and lines[0].lstrip("#").strip() == (item.title or "").strip() and lines[0].startswith("#"):
+        lines = lines[1:]
+    return "\n".join(lines)
+
+
+def find_matches(item: WorkItem, needle: str, fields: tuple = FIND_FIELDS) -> List[str]:
+    """Return the fields of `item` that contain `needle` (case-insensitive)."""
+    needle = needle.casefold()
+    matched = []
+    if "title" in fields and needle in (item.title or "").casefold():
+        matched.append("title")
+    if "description" in fields and needle in _description_text(item).casefold():
+        matched.append("description")
+    if "comments" in fields and any(needle in (c.body or "").casefold() for c in item.comments):
+        matched.append("comments")
+    return matched
+
+
+def cmd_task_find(args: argparse.Namespace, config: Config) -> int:
+    """Search WorkItem titles, descriptions and comments for text."""
+    index = load_index(config.project_root)
+    if not _validate_list_filters(index, args, config):
+        return 1
+
+    text = " ".join(args.text).strip()
+    if not text:
+        print("Error: Nothing to search for.", file=sys.stderr)
+        return 1
+    fields = tuple(f for f in FIND_FIELDS if getattr(args, f"in_{f}", False)) or FIND_FIELDS
+
+    results = []
+    for item in _filter_items(index, args):
+        matched = find_matches(item, text, fields)
+        if matched:
+            results.append((item, matched))
+
+    if getattr(args, "json", False):
+        data = []
+        for item, matched in results:
+            d = item.meta.to_dict()
+            d["short_id"] = index.get_short_id(item.id)
+            d["matched_in"] = matched
+            data.append(d)
+        print(json.dumps(data, indent=2))
+        return 0
+
+    if not results:
+        print(f'No work items match "{text}" in {", ".join(fields)}.')
+        return 0
+    _print_task_table([item for item, _ in results], index, args, config)
     return 0
 
 
@@ -1538,6 +1609,26 @@ def build_parser() -> argparse.ArgumentParser:
     list_p.add_argument("--width", type=int, default=argparse.SUPPRESS, help="Override output width in columns")
     list_p.add_argument("--json", action="store_true", help="Output in JSON format")
 
+    # find
+    find_p = task_sub.add_parser(
+        "find", help="Search titles, descriptions and comments (all by default) for text"
+    )
+    find_p.add_argument("text", nargs="+", help="Text to search for (case-insensitive)")
+    find_fields = find_p.add_argument_group(
+        "search fields", "Restrict the search to any combination of these (default: all)"
+    )
+    find_fields.add_argument("--title", dest="in_title", action="store_true", help="Search titles")
+    find_fields.add_argument("--description", dest="in_description", action="store_true", help="Search descriptions")
+    find_fields.add_argument("--comments", dest="in_comments", action="store_true", help="Search comments")
+    find_p.add_argument("--id", action="append", help="Filter by ID prefix (repeatable or comma-separated)")
+    find_p.add_argument("--status", "-s", action="append", help="Filter by status (repeatable or comma-separated)")
+    find_p.add_argument("--type", "-t", action="append", help="Filter by type (repeatable or comma-separated)")
+    find_p.add_argument("--size", action="append", help="Filter by size (repeatable or comma-separated)")
+    find_p.add_argument("--tag", action="append", help="Filter by tag (repeatable or comma-separated)")
+    find_p.add_argument("--author", action="append", help="Filter by author name/email substring or /regex/")
+    find_p.add_argument("--width", type=int, default=argparse.SUPPRESS, help="Override output width in columns")
+    find_p.add_argument("--json", action="store_true", help="Output in JSON format (adds matched_in)")
+
     # show
     show_p = task_sub.add_parser("show", help="Show work item details")
     show_p.add_argument("id", help="WorkItem ID, short ID, or title")
@@ -1809,6 +1900,8 @@ def main(args: Optional[List[str]] = None) -> int:
             return cmd_task_list(parsed, config)
         elif parsed.command == "show":
             return cmd_task_show(parsed, config)
+        elif parsed.command == "find":
+            return cmd_task_find(parsed, config)
         elif parsed.command == "create":
             return cmd_task_create(parsed, config)
         elif parsed.command == "edit":

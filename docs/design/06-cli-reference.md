@@ -319,6 +319,23 @@ Output is intended to resemble summary tables (default width 120 columns when te
 
 ---
 
+## ot task find
+
+Search WorkItems for text: a case-insensitive substring match against titles, descriptions (the body, without its `# Title` heading) and comments.
+
+Examples:
+
+```bash
+ot task find "release notes"
+ot task find upgrade --title --comments
+ot task find crash -t bug -s triage,planned
+ot task find zebra --json
+```
+
+`--title`, `--description` and `--comments` restrict the search to any combination of those fields; all three are searched by default. The `ot task list` filters `--id`, `--status`, `--type`, `--size`, `--tag` and `--author` narrow the candidates, and `--width` applies too. Matches print in the `ot task list` table. `--json` adds a `matched_in` list per item. When nothing matches, a note is printed and the exit code is 0.
+
+---
+
 ## ot task update
 
 Update WorkItem frontmatter fields or overview non-interactively via CLI flags.
