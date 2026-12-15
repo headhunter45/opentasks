@@ -101,5 +101,20 @@ class TestVersioningAndPackaging(unittest.TestCase):
 
 
 
+class TestReadZipappVersion(unittest.TestCase):
+    def test_reads_baked_version_and_ignores_non_zip(self):
+        import tempfile
+        from ot.packaging import build_zipapp_artifact, read_zipapp_version
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            src = Path(__file__).resolve().parent.parent / "src"
+            build_zipapp_artifact(src, td / "ot", "1.2.3")
+            self.assertEqual(read_zipapp_version(td / "ot"), "1.2.3")
+            (td / "script").write_text("#!/bin/sh\n", encoding="utf-8")
+            self.assertIsNone(read_zipapp_version(td / "script"))
+            self.assertIsNone(read_zipapp_version(td / "absent"))
+
+
 if __name__ == "__main__":
     unittest.main()

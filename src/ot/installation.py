@@ -181,6 +181,27 @@ def _install_running_artifact(
     return out_zipapp
 
 
+def _running_version(archive: Optional[Path] = None) -> str:
+    """Return the version of the running ``ot`` (from its archive when packaged)."""
+    if archive is not None:
+        from ot.packaging import read_zipapp_version
+        baked = read_zipapp_version(archive)
+        if baked:
+            return baked
+    return DEFAULT_LAUNCHER_VERSION
+
+
+def _release_artifact_for(version: str, archive: Optional[Path]) -> Optional[Path]:
+    """Return the release artifact to install for `version`, or None to copy the running zipapp.
+
+    Raises if `version` differs from the running zipapp and cannot be obtained.
+    """
+    if archive is None or _running_version(archive) == version:
+        return None
+    from ot.upgrade import fetch_version_artifact  # avoid import cycle
+    return fetch_version_artifact(version)
+
+
 def install_project_binary(
     project_root: Path,
     version: str,
@@ -205,10 +226,17 @@ def install_project_binary(
         build_zipapp_artifact(src_dir, out_zipapp, version)
         return out_zipapp
 
-    # 2. Running as a distributed .zipapp: copy the running artifact itself.
+    # 2. Running as a distributed .zipapp: copy the running artifact itself,
+    #    but only when it *is* the requested version. Otherwise install the
+    #    genuine release artifact for `version` (cache, mirror or download) so
+    #    the project never runs a binary mislabeled as another version.
     archive = _running_zipapp()
     if archive is not None:
-        return _install_running_artifact(archive, out_zipapp, version)
+        release_artifact = _release_artifact_for(version, archive)
+        if release_artifact is None:
+            return _install_running_artifact(archive, out_zipapp, version)
+        from ot.upgrade import install_artifact_to_project_bin  # avoid import cycle
+        return install_artifact_to_project_bin(project_root, version, release_artifact)
 
     # 3. Developer source checkout: locate the package and build.
     candidate = Path(__file__).resolve().parent.parent
@@ -263,6 +291,16 @@ def init_project(
 ) -> Dict[str, Any]:
     """Initialize a new Open Tasks project in target_dir."""
     root = Path(target_dir).resolve()
+
+    tool_version = version or DEFAULT_LAUNCHER_VERSION
+    if not is_valid_version(tool_version):
+        raise ValueError(f"Invalid version for initialization: '{tool_version}'")
+
+    # Obtain the requested version's artifact *before* writing anything so an
+    # unavailable version fails cleanly instead of leaving a half-made project.
+    if install_binary:
+        _release_artifact_for(tool_version, _running_zipapp())
+
     ot_dir = root / ".ot"
     ot_dir.mkdir(parents=True, exist_ok=True)
 
@@ -272,10 +310,6 @@ def init_project(
 
     # Ensure .ot/bin/ is ignored by git
     _ensure_gitignore_entry(root)
-
-    tool_version = version or DEFAULT_LAUNCHER_VERSION
-    if not is_valid_version(tool_version):
-        raise ValueError(f"Invalid version for initialization: '{tool_version}'")
 
     proj_name = project_name or root.name
 

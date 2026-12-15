@@ -127,6 +127,47 @@ class TestInstallationAndInit(unittest.TestCase):
              )
             self.assertIn("Open Tasks", run.stdout)
 
+    def test_init_from_zipapp_with_other_version_installs_genuine_artifact(self):
+        """Regression for 3b09e2: a 0.1.1 zipapp running ``init --version 0.2.0``
+        must install the real 0.2.0 release, not a copy of itself labelled 0.2.0,
+        and must fail cleanly (writing nothing) when the version is unavailable.
+        """
+        from ot.packaging import read_zipapp_version
+
+        with tempfile.TemporaryDirectory() as wd:
+            wd = Path(wd)
+            src = Path(__file__).resolve().parent.parent / "src"
+            fakebin = wd / "bin" / "ot"
+            build_zipapp_artifact(src, fakebin, "0.1.1")
+
+            releases = wd / "releases"
+            rdir = releases / "v0.2.0"
+            m = build_zipapp_artifact(src, rdir / "ot-0.2.0.zipapp", "0.2.0")
+            (rdir / "SHA256SUMS").write_text(f"{m.sha256}  ot-0.2.0.zipapp\n", encoding="utf-8")
+
+            env = dict(os.environ)
+            env.pop("PYTHONPATH", None)
+            env["OT_USER_HOME"] = str(wd / "home")
+            env["OT_RELEASE_BASE_URL"] = releases.as_uri()
+
+            proj = wd / "project"
+            proj.mkdir()
+            res = subprocess.run(
+                [sys.executable, str(fakebin), "init", str(proj), "--version", "0.2.0"],
+                capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 0, f"STDOUT: {res.stdout}\nSTDERR: {res.stderr}")
+            installed = proj / ".ot" / "bin" / "0.2.0" / "ot.zipapp"
+            self.assertEqual(read_zipapp_version(installed), "0.2.0")
+
+            missing = wd / "missing"
+            missing.mkdir()
+            res = subprocess.run(
+                [sys.executable, str(fakebin), "init", str(missing), "--version", "0.9.9"],
+                capture_output=True, text=True, env=env)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("0.9.9", res.stderr)
+            self.assertFalse((missing / ".ot").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

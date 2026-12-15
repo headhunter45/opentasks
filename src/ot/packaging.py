@@ -24,6 +24,25 @@ def compute_sha256(file_path: Path | str) -> str:
     return h.hexdigest()
 
 
+def read_zipapp_version(zipapp_path: Path | str) -> Optional[str]:
+    """Return the ``__version__`` baked into a packaged ``ot`` zipapp, or None.
+
+    Reads ``ot/__init__.py`` from the archive without executing it, so it is
+    safe to call on any file (non-zip files simply return None).
+    """
+    import re
+
+    try:
+        if not zipfile.is_zipfile(zipapp_path):
+            return None
+        with zipfile.ZipFile(zipapp_path) as zf:
+            source = zf.read("ot/__init__.py").decode("utf-8", errors="replace")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return None
+    m = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', source, re.MULTILINE)
+    return m.group(1) if m else None
+
+
 @dataclass
 class ReleaseManifest:
     """Manifest describing a packaged Open Tasks release artifact."""
