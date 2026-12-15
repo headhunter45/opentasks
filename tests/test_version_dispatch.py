@@ -115,6 +115,32 @@ class TestVersionDispatch(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
         self.assertEqual(self.ot("task", "list", cwd=proj).returncode, 0)
 
+    def test_upgrade_writes_target_versions_wrappers(self):
+        """afeaba: a project upgraded via ./oat gets the *target* release's oat / oat.bat."""
+        publish_release(self.releases, "0.3.0")
+        proj = self.tmp / "proj"
+        proj.mkdir()
+        self.assertEqual(self.ot("init", str(proj), "--version", "0.2.0", cwd=proj).returncode, 0)
+        (proj / "otw").write_text("#!/bin/sh\n", encoding="utf-8")
+        self.assertIn("# built-by 0.2.0", (proj / "oat").read_text(encoding="utf-8"))
+
+        res = self.run_cmd([str(proj / "oat"), "upgrade", "--version", "0.3.0"], proj)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertIn("# built-by 0.3.0", (proj / "oat").read_text(encoding="utf-8"))
+        self.assertIn("rem built-by 0.3.0", (proj / "oat.bat").read_text(encoding="utf-8"))
+        self.assertFalse((proj / "otw").exists())
+        cfg = json.loads((proj / ".ot" / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["system"]["toolVersion"], "0.3.0")
+
+        # Re-running at the same version repairs missing wrappers and binary.
+        (proj / "oat.bat").unlink()
+        shutil.rmtree(proj / ".ot" / "bin" / "0.3.0")
+        res = self.ot("upgrade", "--version", "0.3.0", cwd=proj)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertIn("already on version 0.3.0", res.stdout)
+        self.assertIn("rem built-by 0.3.0", (proj / "oat.bat").read_text(encoding="utf-8"))
+        self.assertTrue((proj / ".ot" / "bin" / "0.3.0" / "ot.zipapp").is_file())
+
     def test_upgrade_with_unavailable_version_fails(self):
         proj = self.init_project()
         res = self.ot("upgrade", "--version", "0.9.9", cwd=proj)

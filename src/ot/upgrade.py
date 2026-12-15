@@ -103,6 +103,22 @@ def install_artifact_to_project_bin(
     return dest_zipapp
 
 
+def write_wrapper_scripts(project_root: Path) -> None:
+    """Write this version's oat / oat.bat into the project and remove legacy otw / otw.bat.
+
+    The upgrade is always executed by the *target* version's code (see
+    ot.launcher.dispatch_to_version), so these are the target release's wrappers.
+    """
+    oat_sh = project_root / "oat"
+    oat_sh.write_text(WRAPPER_SCRIPT_SH, encoding="utf-8")
+    oat_sh.chmod(0o755)
+    (project_root / "oat.bat").write_text(WRAPPER_SCRIPT_BAT, encoding="utf-8")
+    for legacy_name in ("otw", "otw.bat"):
+        legacy_path = project_root / legacy_name
+        if legacy_path.is_file():
+            legacy_path.unlink()
+
+
 def fetch_version_artifact(
     version: str,
     mirror_dir: Optional[Path | str] = None,
@@ -187,11 +203,21 @@ def perform_transactional_upgrade(
             f"Downgrades are not supported (current: {current_version}, target: {target_version})."
         )
     if cmp_res == 0:
+        # Same version: repair the project-installed binary and wrapper scripts
+        # (e.g. a deleted oat.bat) rather than doing nothing.
+        if not dry_run:
+            if not (root / ".ot" / "bin" / target_version / "ot.zipapp").is_file():
+                artifact = fetch_version_artifact(target_version, mirror_dir=mirror_dir)
+                install_artifact_to_project_bin(root, target_version, artifact)
+            write_wrapper_scripts(root)
         return {
             "status": "already_up_to_date",
             "current_version": current_version,
             "target_version": target_version,
-            "message": f"Project is already on version {current_version}.",
+            "message": (
+                f"Project is already on version {current_version}; "
+                "verified .ot/bin and refreshed oat / oat.bat."
+            ),
         }
 
     # 1. Fetch and verify target version artifact
@@ -269,15 +295,7 @@ def perform_transactional_upgrade(
         template_changes = upgrade_project_templates(root)
 
         # Update project wrapper scripts (oat / oat.bat) and remove legacy otw / otw.bat
-        oat_sh = root / "oat"
-        oat_sh.write_text(WRAPPER_SCRIPT_SH, encoding="utf-8")
-        oat_sh.chmod(0o755)
-        oat_bat = root / "oat.bat"
-        oat_bat.write_text(WRAPPER_SCRIPT_BAT, encoding="utf-8")
-        for legacy_name in ("otw", "otw.bat"):
-            legacy_path = root / legacy_name
-            if legacy_path.is_file():
-                legacy_path.unlink()
+        write_wrapper_scripts(root)
 
     msg = f"Successfully upgraded Open Tasks from {current_version} to {target_version}."
     if template_changes["preserved_with_default"]:

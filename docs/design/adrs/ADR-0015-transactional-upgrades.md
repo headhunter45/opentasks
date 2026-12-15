@@ -71,5 +71,4 @@ Negative:
   3. Supports `--dry-run` to verify artifact availability without modifying the project.
   4. Copies `.ot/` into a `tempfile.TemporaryDirectory()` staging workspace, runs sequential configuration schema migrations (`run_config_migrations`) on staged `config.json` and `config.local.json`, updates `system.toolVersion` in the staged `config.json`, installs `.ot/bin/<target_version>/ot.zipapp` + `ot-manifest.json`, performs checksum-aware non-destructive template upgrades (`upgrade_project_templates` in `src/ot/templates.py`, task `e04754`), and runs `Validator(staging).validate_all()`.
   5. Only if zero `Severity.ERROR` diagnostics occur in staging are changes committed to the real `.ot/` directory, preserving any older `.ot/bin/<old_version>/` directories, refreshing `oat` / `oat.bat`, and removing legacy `otw` / `otw.bat` scripts.
-
-
+- **Executed by the Target Version; Same-Version Repair** (tasks `6c3bcb`, `afeaba`): The launcher hands `ot upgrade --version X` to X's zipapp, so X's own migrations, templates and wrapper scripts are applied. An upgrade to the version already configured is no longer a no-op: it reinstalls a missing `.ot/bin/X/` and refreshes `oat` / `oat.bat`. An invalid configured `toolVersion` is treated as `0.0.0`, so the upgrade can repair it.
