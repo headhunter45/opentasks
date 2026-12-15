@@ -746,24 +746,57 @@ def cmd_init(args: argparse.Namespace, config: Config) -> int:
 from ot.upgrade import perform_transactional_upgrade
 
 
+def _should_update_launcher(args: argparse.Namespace) -> bool:
+    """Update the global launcher unless disabled, or when running from a source checkout.
+
+    From a source checkout (not a packaged zipapp) the launcher is only touched
+    when OT_LAUNCHER_PATH names it explicitly, so developer and test runs never
+    overwrite the user's real ~/.local/bin/ot.
+    """
+    if getattr(args, "no_launcher", False) or os.getenv("OT_NO_LAUNCHER_UPDATE") == "1":
+        return False
+    from ot.installation import _running_zipapp
+    return _running_zipapp() is not None or bool(os.getenv("OT_LAUNCHER_PATH"))
+
+
 def cmd_upgrade(args: argparse.Namespace, config: Config) -> int:
-    """Upgrade project to target version."""
-    if not config.project_root:
+    """Upgrade the project (if any) and the global launcher to the target version."""
+    from ot.upgrade import fetch_version_artifact, update_global_launcher
+
+    update_launcher = _should_update_launcher(args)
+    if not config.project_root and not update_launcher:
         print("Error: No Open Tasks project found (.ot).", file=sys.stderr)
         return 1
 
-    try:
-        res = perform_transactional_upgrade(
-            project_root=config.project_root,
-            target_version=args.version,
-            mirror_dir=args.mirror,
-            dry_run=args.dry_run,
-        )
-        print(res["message"])
+    if config.project_root:
+        try:
+            res = perform_transactional_upgrade(
+                project_root=config.project_root,
+                target_version=args.version,
+                mirror_dir=args.mirror,
+                dry_run=args.dry_run,
+            )
+            print(res["message"])
+        except Exception as e:
+            print(f"Upgrade failed: {e}", file=sys.stderr)
+            return 1
+
+    if not update_launcher:
         return 0
+
+    try:
+        artifact = fetch_version_artifact(args.version, mirror_dir=args.mirror)
+        launcher_res = update_global_launcher(args.version, artifact, dry_run=args.dry_run)
     except Exception as e:
-        print(f"Upgrade failed: {e}", file=sys.stderr)
+        print(f"Warning: {e}" if config.project_root else f"Upgrade failed: {e}", file=sys.stderr)
+        return 0 if config.project_root else 1
+
+    if launcher_res["status"] == "not_found" and not config.project_root:
+        print("Error: No Open Tasks project (.ot) or global `ot` launcher found to upgrade.", file=sys.stderr)
         return 1
+    if launcher_res["status"] != "not_found":
+        print(launcher_res["message"])
+    return 0
 
 
 def cmd_version(args: argparse.Namespace, config: Config) -> int:
@@ -1320,10 +1353,15 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument("--no-wrappers", action="store_true", help="Skip creating oat / oat.bat scripts")
 
     # ot upgrade ...
-    upgrade_parser = subparsers.add_parser("upgrade", help="Upgrade project Open Tasks installation")
+    upgrade_parser = subparsers.add_parser("upgrade", help="Upgrade the project and the global ot launcher")
     upgrade_parser.add_argument("--version", "-v", required=True, help="Target version to upgrade to")
     upgrade_parser.add_argument("--mirror", "-m", help="Directory containing pre-packaged version artifacts")
     upgrade_parser.add_argument("--dry-run", action="store_true", help="Validate without applying changes")
+    upgrade_parser.add_argument(
+        "--no-launcher",
+        action="store_true",
+        help="Do not update the global `ot` launcher (~/.local/bin/ot) to the target version",
+    )
 
     # ot check ...
     check_parser = subparsers.add_parser("check", help="Validate project state and configuration")

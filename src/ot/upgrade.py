@@ -119,6 +119,76 @@ def write_wrapper_scripts(project_root: Path) -> None:
             legacy_path.unlink()
 
 
+DEFAULT_LAUNCHER_LOCATION = Path("~/.local/bin/ot")
+
+
+def find_global_launcher() -> Optional[Path]:
+    """Locate the user's global `ot` launcher.
+
+    Order: $OT_LAUNCHER_PATH (set by the launcher that started this command, or
+    by the user; authoritative even if missing), then `ot` on PATH, then
+    ~/.local/bin/ot (where web/install.sh installs it).
+    """
+    explicit = os.getenv("OT_LAUNCHER_PATH")
+    if explicit:
+        p = Path(explicit).expanduser()
+        return p if p.is_file() else None
+    on_path = shutil.which("ot")
+    if on_path:
+        return Path(on_path)
+    default = DEFAULT_LAUNCHER_LOCATION.expanduser()
+    return default if default.is_file() else None
+
+
+def update_global_launcher(
+    target_version: str,
+    artifact_path: Path,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Replace the global `ot` launcher with `artifact_path` if it is an older zipapp.
+
+    Never downgrades, and never overwrites an `ot` that is not an Open Tasks
+    zipapp (e.g. a pip-installed entry point). Returns a dict with `status`
+    (updated / would_update / up_to_date / newer / not_zipapp / not_found),
+    `path` and a human-readable `message`.
+    """
+    from ot.packaging import read_zipapp_version
+
+    launcher = find_global_launcher()
+    if launcher is None:
+        return {"status": "not_found", "path": None,
+                "message": "No global `ot` launcher found to update."}
+    launcher = launcher.resolve()
+
+    existing = read_zipapp_version(launcher)
+    if existing is None or not is_valid_version(existing):
+        return {"status": "not_zipapp", "path": launcher,
+                "message": f"Left global launcher {launcher} unchanged: it is not an Open Tasks zipapp."}
+
+    cmp_res = compare_versions(existing, target_version)
+    if cmp_res == 0:
+        return {"status": "up_to_date", "path": launcher,
+                "message": f"Global launcher {launcher} is already v{existing}."}
+    if cmp_res > 0:
+        return {"status": "newer", "path": launcher,
+                "message": f"Left global launcher {launcher} at newer v{existing}."}
+    if dry_run:
+        return {"status": "would_update", "path": launcher,
+                "message": f"Would update global launcher {launcher} from v{existing} to v{target_version}."}
+
+    tmp = launcher.with_name(f".{launcher.name}.ot-upgrade-{os.getpid()}")
+    try:
+        shutil.copy2(artifact_path, tmp)
+        tmp.chmod(0o755)
+        os.replace(tmp, launcher)
+    except OSError as e:
+        if tmp.exists():
+            tmp.unlink()
+        raise UpgradeError(f"Could not update global launcher {launcher}: {e}") from e
+    return {"status": "updated", "path": launcher,
+            "message": f"Updated global launcher {launcher} from v{existing} to v{target_version}."}
+
+
 def fetch_version_artifact(
     version: str,
     mirror_dir: Optional[Path | str] = None,

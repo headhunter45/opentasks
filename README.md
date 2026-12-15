@@ -27,6 +27,18 @@ curl -fsSL https://headhunter45.github.io/opentasks/install.sh | bash
 
 Or download the latest standalone binary directly from [GitHub Releases](https://github.com/headhunter45/opentasks/releases/latest).
 
+### Upgrading
+
+```bash
+ot upgrade --version 0.4.2                 # upgrade this project, its oat / oat.bat, and the global ot launcher
+ot upgrade --version 0.4.2 --no-launcher   # leave the global launcher alone
+ot upgrade --version 0.4.2                 # outside a project: update only the global launcher
+```
+
+From v0.4.1, the target release runs every upgrade itself, so the project gets that release's binary and wrapper scripts. The global launcher (`~/.local/bin/ot`) is updated only if it is an older Open Tasks zipapp, so it is never downgraded. `ot init --version X` likewise runs release X, downloading it first if needed.
+
+If you are on v0.4.0 or earlier, update the launcher once by hand. For example, copy a downloaded release over it with `cp ~/.ot/versions/0.4.1/ot.zipapp ~/.local/bin/ot`.
+
 ### Repository Workflow
 
 Open Tasks self-hosts its own task tracking directly within this repository using the `./oat` project wrapper:

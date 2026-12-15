@@ -25,7 +25,9 @@ class TestRequestedVersionParsing(unittest.TestCase):
         self.assertIsNone(requested_version(["--version"]))
 
 
-class TestVersionDispatch(unittest.TestCase):
+class _ReleaseTestBase(unittest.TestCase):
+    """Simulated GitHub Releases, isolated ~/.ot, and a 0.1.0 global launcher."""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.releases = self.tmp / "releases"
@@ -37,6 +39,8 @@ class TestVersionDispatch(unittest.TestCase):
         self.env["OT_USER_HOME"] = str(self.tmp / "home")
         self.env["OT_RELEASE_BASE_URL"] = self.releases.as_uri()
         self.env["OT_DISABLE_SOURCE_FALLBACK"] = "1"
+        # Never let a test touch the real ~/.local/bin/ot.
+        self.env["OT_LAUNCHER_PATH"] = str(self.global_ot)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -60,6 +64,8 @@ class TestVersionDispatch(unittest.TestCase):
         cfg["system"]["toolVersion"] = version
         cfg_file.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
+
+class TestVersionDispatch(_ReleaseTestBase):
     def test_init_version_outside_project_runs_requested_version(self):
         proj = self.tmp / "fresh"
         proj.mkdir()
@@ -146,6 +152,59 @@ class TestVersionDispatch(unittest.TestCase):
         res = self.ot("upgrade", "--version", "0.9.9", cwd=proj)
         self.assertEqual(res.returncode, 1)
         self.assertIn("0.9.9", res.stderr)
+
+
+class TestGlobalLauncherUpgrade(_ReleaseTestBase):
+    """54dbcc: `ot upgrade` updates the global launcher (never downgrading it)."""
+
+    def launcher_version(self):
+        from ot.packaging import read_zipapp_version
+        return read_zipapp_version(self.global_ot)
+
+    def test_project_upgrade_updates_global_launcher(self):
+        proj = self.init_project()
+        res = self.ot("upgrade", "--version", "0.2.0", cwd=proj)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertEqual(self.launcher_version(), "0.2.0")
+        self.assertIn("Updated global launcher", res.stdout)
+        self.assertTrue(os.access(self.global_ot, os.X_OK))
+
+    def test_no_launcher_flag_skips_update(self):
+        proj = self.init_project()
+        res = self.ot("upgrade", "--version", "0.2.0", "--no-launcher", cwd=proj)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.launcher_version(), "0.1.0")
+
+    def test_upgrade_outside_project_updates_only_launcher(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        res = self.ot("upgrade", "--version", "0.2.0", cwd=outside)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertEqual(self.launcher_version(), "0.2.0")
+        self.assertFalse((outside / ".ot").exists())
+
+        res = self.ot("upgrade", "--version", "0.2.0", "--dry-run", cwd=outside)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("already v0.2.0", res.stdout)
+
+    def test_never_downgrades_launcher(self):
+        proj = self.init_project()
+        build_marked_zipapp(self.global_ot, "0.3.0")
+        res = self.ot("upgrade", "--version", "0.2.0", cwd=proj)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertEqual(self.launcher_version(), "0.3.0")
+        self.assertIn("newer v0.3.0", res.stdout)
+
+    def test_non_zipapp_launcher_left_alone(self):
+        proj = self.init_project()
+        script = self.tmp / "pip-bin" / "ot"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nexec python3 -m ot \"$@\"\n", encoding="utf-8")
+        self.env["OT_LAUNCHER_PATH"] = str(script)
+        res = self.ot("upgrade", "--version", "0.2.0", cwd=proj)
+        self.assertEqual(res.returncode, 0, f"{res.stdout}\n{res.stderr}")
+        self.assertIn("not an Open Tasks zipapp", res.stdout)
+        self.assertTrue(script.read_text(encoding="utf-8").startswith("#!/bin/sh"))
 
 
 if __name__ == "__main__":
