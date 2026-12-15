@@ -159,3 +159,93 @@ class TestConfigLoader(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGlobalToolVersion(unittest.TestCase):
+    """fd30b0: system.toolVersion in ~/.ot/config.json is the default outside a project."""
+
+    def setUp(self):
+        import os
+        from unittest import mock
+
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        patcher = mock.patch.dict(os.environ, {"OT_USER_HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_global(self, data):
+        (self.home / "config.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def make_project(self, system):
+        root = self.tmp / "proj"
+        (root / ".ot").mkdir(parents=True)
+        (root / ".ot" / "config.json").write_text(json.dumps({"system": system}), encoding="utf-8")
+        return root
+
+    def test_global_system_keys_are_not_violations(self):
+        from ot.config import find_global_key_violations
+
+        self.assertEqual(
+            find_global_key_violations({"system": {"toolVersion": "0.4.1", "configSchemaVersion": 1}}), []
+        )
+        self.assertEqual(find_global_key_violations({"system": {"other": 1}}), ["system"])
+        self.assertEqual(find_global_key_violations({"project": {"name": "x"}}), ["project", "project.name"])
+
+    def test_global_default_is_visible_outside_a_project_without_warnings(self):
+        self.write_global({"system": {"toolVersion": "0.4.1"}})
+        cfg = load_config(self.tmp)
+        self.assertIsNone(cfg.project_root)
+        self.assertEqual(cfg.get("system.toolVersion"), "0.4.1")
+        self.assertEqual(cfg.warnings, [])
+
+    def test_project_version_wins_and_is_never_inherited(self):
+        self.write_global({"system": {"toolVersion": "0.4.1"}})
+        root = self.make_project({"configSchemaVersion": 1, "toolVersion": "0.3.0"})
+        self.assertEqual(load_config(root).get("system.toolVersion"), "0.3.0")
+
+        (root / ".ot" / "config.json").write_text(json.dumps({"system": {"configSchemaVersion": 1}}), encoding="utf-8")
+        cfg = load_config(root)
+        self.assertIsNone(cfg.get("system.toolVersion"))
+        self.assertEqual(cfg.warnings, [])
+
+    def test_config_set_global_tool_version(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from ot.cli import main
+
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            ret = main(["-C", str(self.tmp), "config", "set", "system.toolVersion", "v0.4.1", "--global"])
+        self.assertEqual(ret, 0, err.getvalue())
+        self.assertEqual(err.getvalue(), "")
+        data = json.loads((self.home / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(data, {"system": {"toolVersion": "0.4.1"}})
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            ret = main(["-C", str(self.tmp), "config", "set", "system.toolVersion", "banana", "--global"])
+        self.assertEqual(ret, 1)
+        self.assertIn("not a valid Open Tasks version", err.getvalue())
+
+    def test_check_ignores_valid_global_default_and_flags_invalid(self):
+        from ot.validation import Validator
+
+        root = self.make_project({"configSchemaVersion": 1, "toolVersion": "0.3.0"})
+        self.write_global({"system": {"toolVersion": "0.4.1"}})
+        msgs = [d.message for d in Validator(root).validate_configuration()]
+        self.assertFalse([m for m in msgs if "global" in m], msgs)
+
+        self.write_global({"system": {"toolVersion": "banana"}})
+        msgs = [d.message for d in Validator(root).validate_configuration()]
+        self.assertTrue([m for m in msgs if "Default toolVersion 'banana'" in m], msgs)
+
+    def test_schema_documents_tool_version(self):
+        from ot.schema import generate_config_schema
+        system = generate_config_schema()["properties"]["system"]["properties"]
+        self.assertIn("configSchemaVersion", system)
+        self.assertIn("~/.ot/config.json", system["toolVersion"]["description"])

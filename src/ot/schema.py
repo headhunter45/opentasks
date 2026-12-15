@@ -53,7 +53,7 @@ def generate_config_schema(config: Optional[Config] = None) -> Dict[str, Any]:
                 "type": "object",
                 "description": "Protected system version and schema settings.",
                 "properties": {
-                    "schemaVersion": {
+                    "configSchemaVersion": {
                         "type": "integer",
                         "minimum": 1,
                         "default": 1,
@@ -62,7 +62,12 @@ def generate_config_schema(config: Optional[Config] = None) -> Dict[str, Any]:
                     "toolVersion": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Pinned Open Tasks tool version for the project.",
+                        "pattern": "^v?\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$",
+                        "description": (
+                            "Open Tasks version to run. In .ot/config.json it pins the project's version; "
+                            "in ~/.ot/config.json it is the default version used outside a project "
+                            "(set with `ot config set system.toolVersion X --global`)."
+                        ),
                     },
                 },
                 "additionalProperties": True,

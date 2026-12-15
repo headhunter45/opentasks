@@ -36,6 +36,11 @@ PROTECTED_CONFIG_KEYS: Set[str] = {
     "meeting.types",
 }
 
+# The only protected keys allowed in the global ~/.ot/config.json. They use the
+# same format as .ot/config.json; there `system.toolVersion` is the default
+# Open Tasks version used outside a project.
+GLOBAL_ALLOWED_KEYS: Set[str] = {"system.toolVersion", "system.configSchemaVersion"}
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "system": {
         "configSchemaVersion": 1,
@@ -150,6 +155,31 @@ def find_protected_key_violations(local_config: Dict[str, Any]) -> List[str]:
         if protected in flat_keys:
             violations.append(protected)
     return violations
+
+
+def find_global_key_violations(global_config: Dict[str, Any]) -> List[str]:
+    """Find protected keys in the global config, allowing GLOBAL_ALLOWED_KEYS."""
+    flat_keys = get_flattened_keys(global_config)
+    system_keys = {k for k in flat_keys if k.startswith("system.")}
+    system_ok = isinstance(global_config.get("system"), dict) and system_keys <= GLOBAL_ALLOWED_KEYS
+    return [
+        v for v in find_protected_key_violations(global_config)
+        if v not in GLOBAL_ALLOWED_KEYS and not (v == "system" and system_ok)
+    ]
+
+
+def _without_tool_version(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of `cfg` without system.toolVersion (a global default never applies to a project)."""
+    import copy
+
+    system = cfg.get("system")
+    if not isinstance(system, dict) or "toolVersion" not in system:
+        return cfg
+    cfg = copy.deepcopy(cfg)
+    cfg["system"].pop("toolVersion")
+    if not cfg["system"]:
+        cfg.pop("system")
+    return cfg
 
 
 def _pop_dotted_path(d: Dict[str, Any], key_path: str) -> Tuple[bool, Any]:
@@ -390,9 +420,16 @@ def set_config_key(
     protected = is_protected_key(key_path)
     warning: Optional[str] = None
 
+    if key_path == "system.toolVersion":
+        from ot.version import is_valid_version
+
+        raw_val = raw_val.strip().lstrip("v")
+        if not is_valid_version(raw_val):
+            raise ValueError(f"'{raw_val}' is not a valid Open Tasks version.")
+
     if scope == "global":
         target_path = get_global_config_path()
-        if protected:
+        if protected and key_path not in GLOBAL_ALLOWED_KEYS:
             warning = (
                 f"Warning: '{key_path}' is a protected project configuration key; "
                 f"overriding it in global config ({target_path}) is discouraged."
@@ -451,9 +488,13 @@ def load_config(start_dir: Optional[Path | str] = None) -> Config:
     global_config_path = get_global_config_path()
     global_config = load_json_file(global_config_path)
     if global_config:
-        violations = find_protected_key_violations(global_config)
+        violations = find_global_key_violations(global_config)
         for v in violations:
             warnings.append(f"Protected configuration key '{v}' is improperly overridden in global config ({global_config_path})")
+        if project_root:
+            # The project's own system.toolVersion always decides; a project
+            # without one must not inherit the global default.
+            global_config = _without_tool_version(global_config)
         for k in get_flattened_keys(global_config):
             origins[k] = "~/.ot/config.json"
         resolved = deep_merge(resolved, global_config)

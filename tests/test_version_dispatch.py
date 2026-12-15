@@ -273,3 +273,70 @@ class TestHighestLocalVersion(_ReleaseTestBase):
             self.assertEqual(res.returncode, 1, f"{res.stdout}\n{res.stderr}")
             self.assertIn(expected, res.stderr)
             self.assertNotIn("Traceback", res.stderr)
+
+
+class TestGlobalDefaultVersion(_ReleaseTestBase):
+    """fd30b0: system.toolVersion in ~/.ot/config.json picks the version outside a project."""
+
+    def set_global_default(self, version):
+        home = self.tmp / "home"
+        home.mkdir(exist_ok=True)
+        (home / "config.json").write_text(json.dumps({"system": {"toolVersion": version}}), encoding="utf-8")
+
+    def seed_cache(self, version):
+        build_marked_zipapp(self.tmp / "home" / "versions" / version / "ot.zipapp", version)
+
+    def test_global_default_is_downloaded_and_used_for_init(self):
+        self.set_global_default("0.2.0")
+        proj = self.init_project()
+        self.assertIn("# built-by 0.2.0", (proj / "oat").read_text(encoding="utf-8"))
+        self.assertTrue((self.tmp / "home" / "versions" / "0.2.0" / "ot.zipapp").is_file())
+
+    def test_global_default_beats_higher_cached_version(self):
+        self.seed_cache("0.3.0")
+        self.set_global_default("0.2.0")
+        proj = self.init_project()
+        self.assertIn("# built-by 0.2.0", (proj / "oat").read_text(encoding="utf-8"))
+
+    def test_unavailable_or_invalid_default_warns_and_falls_back(self):
+        self.seed_cache("0.3.0")
+        for bad, expected in (("0.9.9", "0.9.9"), ("banana", "invalid default version")):
+            self.set_global_default(bad)
+            proj = self.tmp / f"proj-{bad}"
+            proj.mkdir()
+            res = self.ot("init", str(proj), cwd=proj)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("Warning:", res.stderr)
+            self.assertIn(expected, res.stderr)
+            self.assertIn("# built-by 0.3.0", (proj / "oat").read_text(encoding="utf-8"))
+
+    def test_explicit_version_beats_global_default(self):
+        publish_release(self.releases, "0.3.0")
+        self.set_global_default("0.2.0")
+        proj = self.tmp / "proj"
+        proj.mkdir()
+        res = self.ot("init", str(proj), "--version", "0.3.0", cwd=proj)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("# built-by 0.3.0", (proj / "oat").read_text(encoding="utf-8"))
+
+    def test_global_default_is_ignored_inside_a_project(self):
+        proj = self.init_project()  # 0.1.0, nothing cached
+        self.set_global_default("0.2.0")
+        res = self.ot("task", "list", cwd=proj)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.ot("config", "get", "system.toolVersion", cwd=proj)
+        self.assertIn("0.1.0", res.stdout)
+        self.assertFalse((self.tmp / "home" / "versions" / "0.2.0").exists())
+
+    def test_version_outside_project_shows_global_default(self):
+        self.set_global_default("0.2.0")
+        res = self.ot("version")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Default version:    0.2.0 (system.toolVersion in", res.stdout)
+
+    def test_default_too_old_for_completion_falls_back(self):
+        self.set_global_default("0.2.0")
+        res = self.ot("completion", "bash")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("complete -F _ot_completion", res.stdout)
+        self.assertIn("requires Open Tasks 0.4.1", res.stderr)

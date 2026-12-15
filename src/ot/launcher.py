@@ -306,6 +306,70 @@ def default_local_binary() -> Optional[Tuple[str, Path]]:
     return version, path
 
 
+def global_default_version() -> Optional[str]:
+    """Return system.toolVersion from ~/.ot/config.json (the default outside a project), or None."""
+    from ot.config import get_global_config_path
+
+    path = get_global_config_path()
+    if not path.is_file():
+        return None
+    try:
+        system = load_json_file(path).get("system", {})
+    except Exception:
+        return None
+    value = system.get("toolVersion") if isinstance(system, dict) else None
+    if value is None:
+        return None
+    return str(value).strip().lstrip("v")
+
+
+def default_binary(args: List[str], download: bool = True, quiet: bool = False) -> Optional[Tuple[str, Path]]:
+    """Return (version, zipapp) to run outside a project, or None to run this `ot` itself.
+
+    Uses the global default (`system.toolVersion` in ~/.ot/config.json),
+    downloading it if needed and `download` is set. If that is unset,
+    invalid, unavailable, or too old for the command, warns (unless `quiet`)
+    and falls back to the highest version available locally.
+
+    A source checkout always runs its own code, so developers are never
+    redirected away from the tree they are working on.
+    """
+    from ot.installation import _running_zipapp
+
+    if _running_zipapp() is None:
+        return None
+
+    def warn(message: str) -> None:
+        if not quiet:
+            print(f"Warning: {message}", file=sys.stderr)
+
+    wanted = global_default_version()
+    if wanted is not None:
+        from ot.config import get_global_config_path
+        from ot.version import is_valid_version
+
+        where = f"system.toolVersion in {get_global_config_path()}"
+        if not is_valid_version(wanted):
+            warn(f"Ignoring invalid default version '{wanted}' ({where}).")
+        elif _check_supports(wanted, args):
+            warn(f"{_check_supports(wanted, args)} Ignoring the default version ({where}).")
+        elif _running_version() == wanted:
+            return None
+        else:
+            cached = _versions_cache_dir() / wanted / "ot.zipapp"
+            if cached.is_file():
+                return None if _is_running_binary(cached) else (wanted, cached)
+            if download:
+                from ot.upgrade import fetch_version_artifact
+
+                try:
+                    return wanted, fetch_version_artifact(wanted)
+                except Exception as e:
+                    warn(f"Default version {wanted} ({where}) is not available: {e}")
+
+    return default_local_binary()
+
+
 def _check_supports(version: str, args: List[str]) -> Optional[str]:
     """Return an error message if `version` predates the requested subcommand."""
     from ot.version import parse_semver
@@ -393,9 +457,15 @@ def run_launcher(args: Optional[List[str]] = None, start_dir: Optional[Path | st
             print(f"Configured version: {cfg_v or 'Not specified (using default)'}")
             print(f"Installed binary:   {bin_p or 'None (using fallback implementation)'}")
         else:
-            default = default_local_binary()
-            version = default[0] if default else __version__
-            print(f"Default version:    {version} (highest available locally)")
+            from ot.config import get_global_config_path
+
+            configured = global_default_version()
+            if configured is not None:
+                print(f"Default version:    {configured} (system.toolVersion in {get_global_config_path()})")
+            else:
+                default = default_local_binary()
+                version = default[0] if default else __version__
+                print(f"Default version:    {version} (highest available locally)")
         return 0
 
     proj_root = find_project_root(effective_start_dir)
@@ -404,11 +474,14 @@ def run_launcher(args: Optional[List[str]] = None, start_dir: Optional[Path | st
     sub = args[sub_idx] if sub_idx is not None else None
 
     # Outside a project, and for `init` / `completion` without --version, run
-    # the highest version available locally. This never downloads anything.
+    # the global default version (downloading it if needed), else the highest
+    # version available locally.
     if not proj_root or sub in ("init", "completion"):
-        default = default_local_binary()
         if sub == "__complete":
+            # Never download or print warnings during a keypress.
+            default = default_binary(args, download=False, quiet=True)
             return _run_completion(default[1] if default else None, args, cli_main)
+        default = default_binary(args)
         if default is not None and os.environ.get(DISPATCHED_VERSION_ENV) is None:
             version, path = default
             return launch_project_binary(path, args, {DISPATCHED_VERSION_ENV: version})

@@ -14,6 +14,7 @@ from ot.config import (
     Config,
     DEFAULT_CONFIG,
     PROTECTED_CONFIG_KEYS,
+    find_global_key_violations,
     find_protected_key_violations,
     get_global_config_path,
     load_config,
@@ -195,7 +196,24 @@ class Validator:
                                 is_fixable=False,
                             )
                         )
-                violations = find_protected_key_violations(global_data)
+                global_tool_version = global_data.get("system", {}).get("toolVersion")
+                if global_tool_version is not None:
+                    from ot.version import is_valid_version
+
+                    if not isinstance(global_tool_version, str) or not is_valid_version(global_tool_version):
+                        diagnostics.append(
+                            Diagnostic(
+                                severity=Severity.WARNING,
+                                category="config",
+                                message=(
+                                    f"Default toolVersion '{global_tool_version}' in global config "
+                                    f"({global_cfg_path.name}) is not a valid version; it is ignored."
+                                ),
+                                file_path=global_cfg_path,
+                                is_fixable=False,
+                            )
+                        )
+                violations = find_global_key_violations(global_data)
                 for v in violations:
                     diagnostics.append(
                         Diagnostic(
