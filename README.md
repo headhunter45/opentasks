@@ -76,6 +76,9 @@ Open Tasks self-hosts its own task tracking directly within this repository usin
 # Query the active backlog (supports multi-column, comma-separated, prefix, and positional ID filtering)
 ./oat task list -s triage,planned,in_progress
 
+# List the configured types, statuses, and sizes (with labels and descriptions)
+./oat task --help --types --statuses --sizes
+
 # Create a new feature task
 ./oat task create "My New Feature" --type feature --size medium
 

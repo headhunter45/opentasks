@@ -96,7 +96,11 @@ Example:
 
 ```bash
 ot upgrade --version 1.3.0
+ot upgrade --version 1.3      # newest stable 1.3.x release
+ot upgrade --latest           # newest stable release
 ```
+
+Outside a project, `ot upgrade` sets the default version (`system.toolVersion` in `~/.ot/config.json`) instead. Moving it to an older version needs `--force`.
 
 Expected behavior:
 
@@ -207,6 +211,21 @@ because OT originally distinguished between Tasks and Epics.
 These commands now operate on WorkItems.
 
 The CLI may retain `task` for compatibility and familiarity.
+
+---
+
+## ot task --types / --statuses / --sizes
+
+List the configured WorkItem types, statuses or sizes, with each value's key, label and description. Values come from the resolved configuration, so project-defined values appear too. Outside a project the defaults are shown.
+
+Examples:
+
+```bash
+ot task --statuses
+ot task --help --types --sizes
+```
+
+The flags can be combined, and sections print in the order given. With `--help` they replace the usual help text; plain `ot task --help` lists the flags.
 
 ---
 

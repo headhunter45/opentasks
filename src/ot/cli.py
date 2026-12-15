@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from ot.config import Config, get_flattened_keys, load_config, set_config_key
 from ot.discovery import check_vcs_safety, discover_root, find_project_root
@@ -1516,6 +1516,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ot task ...
     task_parser = subparsers.add_parser("task", help="WorkItem management")
+    values_grp = task_parser.add_argument_group(
+        "allowed values",
+        "List the configured values with their labels and descriptions "
+        "(combinable, also with --help: `ot task --help --statuses`)",
+    )
+    for flag, (title, key) in TASK_VALUE_FLAGS.items():
+        values_grp.add_argument(flag, action="store_true", help=f"List {title.lower()} ({key})")
     task_sub = task_parser.add_subparsers(dest="command")
 
     # list
@@ -1647,6 +1654,67 @@ def cmd_completion(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+# `ot task --types|--statuses|--sizes`: flag -> (section title, config key)
+TASK_VALUE_FLAGS: Dict[str, Tuple[str, str]] = {
+    "--types": ("Types", "workItem.types"),
+    "--statuses": ("Statuses", "workItem.statuses"),
+    "--sizes": ("Sizes", "workItem.sizes"),
+}
+
+
+def _task_value_request(args: List[str]) -> Optional[Tuple[List[str], Optional[str]]]:
+    """Return (flags, project_dir) for `ot task [--help] --types|--statuses|--sizes`, else None.
+
+    Checked before argparse, because `--help` would otherwise print help and exit first.
+    """
+    from ot.launcher import _extract_project_dir, _find_subcommand
+
+    idx = _find_subcommand(args)
+    if idx is None or args[idx] != "task":
+        return None
+    flags: List[str] = []
+    for arg in args[idx + 1 :]:
+        if not arg.startswith("-"):
+            return None  # a task subcommand such as `list`
+        if arg in TASK_VALUE_FLAGS and arg not in flags:
+            flags.append(arg)
+    if not flags:
+        return None
+    return flags, _extract_project_dir(args[:idx])
+
+
+def cmd_task_values(flags: List[str], config: Config) -> int:
+    """Print key, label and description for each configured type / status / size."""
+    sections = []
+    for flag in flags:
+        title, key = TASK_VALUE_FLAGS[flag]
+        raw = config.get(key, {})
+        if isinstance(raw, dict):
+            rows = [
+                (str(k), str(v.get("label", "")) if isinstance(v, dict) else "",
+                 str(v.get("description", "")) if isinstance(v, dict) else "")
+                for k, v in raw.items()
+            ]
+        elif isinstance(raw, (list, tuple)):
+            rows = [(str(k), "", "") for k in raw]
+        else:
+            rows = []
+        sections.append((title, key, rows))
+
+    for n, (title, key, rows) in enumerate(sections):
+        if n:
+            print()
+        print(f"{title} ({key}):")
+        if not rows:
+            print("  (none configured)")
+            continue
+        key_w = max(len(r[0]) for r in rows)
+        label_w = max(len(r[1]) for r in rows)
+        for k, label, desc in rows:
+            print(f"  {k:<{key_w}}  {label:<{label_w}}  {desc}".rstrip())
+    return 0
+
+
 def main(args: Optional[List[str]] = None) -> int:
     if args is None:
         args = sys.argv[1:]
@@ -1654,6 +1722,11 @@ def main(args: Optional[List[str]] = None) -> int:
     if args and args[0] == "__complete":
         from ot.completion import run_complete
         return run_complete(args[1:])
+
+    values_request = _task_value_request(args)
+    if values_request is not None:
+        flags, project_dir = values_request
+        return cmd_task_values(flags, load_config(project_dir))
 
     parser = build_parser()
     parsed = parser.parse_args(args)

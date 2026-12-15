@@ -630,5 +630,68 @@ class TestCLICommands(unittest.TestCase):
         self.assertTrue((schema_dir / "meeting.schema.json").is_file())
 
 
+
+class TestTaskAllowedValues(unittest.TestCase):
+    """d4bf63: `ot task [--help] --types|--statuses|--sizes`."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / ".ot").mkdir()
+        (self.root / ".ot" / "config.json").write_text(json.dumps({
+            "workItem": {"statuses": {"review": {"label": "In Review", "description": "Awaiting review"}}},
+        }), encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def run_main(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            try:
+                ret = main(list(args))
+            except SystemExit as e:
+                ret = e.code
+        return ret, out.getvalue()
+
+    def test_help_with_flags_lists_values_in_requested_order(self):
+        ret, out = self.run_main("-C", str(self.root), "task", "--help", "--sizes", "--statuses")
+        self.assertEqual(ret, 0)
+        self.assertNotIn("usage:", out)
+        self.assertLess(out.index("Sizes (workItem.sizes):"), out.index("Statuses (workItem.statuses):"))
+        self.assertRegex(out, r"  medium\s+Medium\s+1 week")
+        # Project overrides appear alongside the defaults
+        self.assertRegex(out, r"  review\s+In Review\s+Awaiting review")
+        self.assertRegex(out, r"  triage\s+Triage\s+Needs review")
+        self.assertNotIn("Types", out)
+
+    def test_flags_without_help(self):
+        ret, out = self.run_main("-C", str(self.root), "task", "--types")
+        self.assertEqual(ret, 0)
+        self.assertRegex(out, r"  bug\s+Bug\s+Defect requiring fix")
+
+    def test_works_outside_a_project(self):
+        import os
+        from unittest import mock
+
+        empty = self.root / "empty"
+        empty.mkdir()
+        with mock.patch.dict(os.environ, {"OT_USER_HOME": str(self.root / "home")}):
+            ret, out = self.run_main("-C", str(empty), "task", "--statuses")
+        self.assertEqual(ret, 0)
+        self.assertIn("in_progress", out)
+
+    def test_plain_help_unchanged_and_lists_flags(self):
+        ret, out = self.run_main("task", "--help")
+        self.assertEqual(ret, 0)
+        self.assertIn("usage: ot task", out)
+        for flag in ("--types", "--statuses", "--sizes"):
+            self.assertIn(flag, out)
+
+    def test_subcommands_are_not_intercepted(self):
+        ret, out = self.run_main("-C", str(self.root), "task", "list", "--status", "triage")
+        self.assertEqual(ret, 0)
+        self.assertNotIn("Statuses (", out)
+
+
 if __name__ == "__main__":
     unittest.main()
