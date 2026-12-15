@@ -27,6 +27,17 @@ curl -fsSL https://headhunter45.github.io/opentasks/install.sh | bash
 
 Or download the latest standalone binary directly from [GitHub Releases](https://github.com/headhunter45/opentasks/releases/latest).
 
+### Shell Completion
+
+Add one line to your shell startup file to tab-complete commands, options, task IDs, statuses, types, sizes and config keys for both `ot` and `./oat`:
+
+```bash
+eval "$(ot completion bash)"   # ~/.bashrc
+eval "$(ot completion zsh)"    # ~/.zshrc
+```
+
+Completion always runs the project's own version, so the setup line never needs updating after an upgrade.
+
 ### Upgrading
 
 ```bash

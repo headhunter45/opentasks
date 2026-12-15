@@ -302,8 +302,26 @@ def run_launcher(args: Optional[List[str]] = None, start_dir: Optional[Path | st
     proj_root = find_project_root(effective_start_dir)
     sub_idx = _find_subcommand(args)
 
-    # No project, `init` without --version, or bare help: run this launcher's own code
-    if not proj_root or sub_idx is None or args[sub_idx] == "init":
+    # No project, `init` without --version, `completion` (a version-independent
+    # setup script), or bare help: run this launcher's own code
+    if not proj_root or sub_idx is None or args[sub_idx] in ("init", "completion"):
+        return cli_main(args)
+
+    # Shell completion: prefer the project's installed version so completions
+    # match it, but never download during a keypress, stay silent, and fall
+    # back to this launcher's own completer if that version is missing or
+    # predates `__complete`.
+    if args[sub_idx] == "__complete":
+        project_bin = find_project_binary(proj_root)
+        if project_bin and not _is_running_binary(project_bin):
+            env = dict(os.environ, OT_PROJECT_BINARY_ACTIVE="1")
+            res = subprocess.run(
+                [sys.executable, str(project_bin), *args],
+                env=env, capture_output=True, text=True,
+            )
+            if res.returncode == 0:
+                sys.stdout.write(res.stdout)
+                return 0
         return cli_main(args)
 
     # Run the project's configured version, downloading it if needed. An

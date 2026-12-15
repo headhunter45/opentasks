@@ -2,10 +2,10 @@
 id: 2c69dea7-ae43-47a8-8dfe-84e5660f3440
 title: Add bash/zsh tab completion for ot
 type: feature
-status: planned
+status: completed
 size: medium
 created_at: 2026-12-15T08:37:58.832510+00:00
-updated_at: 2026-12-15T10:04:53.036039+00:00
+updated_at: 2026-12-15T10:09:45.049897+00:00
 author:
   name: Tom Hicks
   email: headhunter3@gmail.com
@@ -35,3 +35,10 @@ Proposed approach: `ot completion bash|zsh` prints a small shell script that del
 - [ ] Also works for `./oat`.
 - [ ] Fast enough for interactive use, and fails silently (no completions, no errors) outside a project or on errors.
 - [ ] Tests and README/docs updated.
+
+## Comments
+
+### Comment by Tom Hicks <headhunter3@gmail.com> on 2026-12-15T10:09:44.774875+00:00
+<!-- comment-id: 31ca6b92-6812-4987-a146-5e2c2c822b3e -->
+
+Implemented ot completion bash|zsh plus hidden __complete protocol driven by the argparse parser, resolved config and WorkItem index. Launcher prefers the project's installed binary for completion, falling back silently (no downloads). Verified on bash 3.2 and zsh (function-level with stubbed builtins); ~0.25s per completion.

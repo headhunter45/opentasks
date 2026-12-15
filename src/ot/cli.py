@@ -1363,6 +1363,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not update the global `ot` launcher (~/.local/bin/ot) to the target version",
     )
 
+    # ot completion ...
+    completion_parser = subparsers.add_parser(
+        "completion",
+        help="Print a shell completion script (eval \"$(ot completion zsh)\")",
+    )
+    completion_parser.add_argument("shell", choices=["bash", "zsh"], help="Target shell")
+
     # ot check ...
     check_parser = subparsers.add_parser("check", help="Validate project state and configuration")
     check_parser.add_argument("--fix", action="store_true", help="Automatically repair fixable issues")
@@ -1574,7 +1581,21 @@ def _is_mutating_command(parsed: argparse.Namespace) -> bool:
     return False
 
 
+def cmd_completion(args: argparse.Namespace, config: Config) -> int:
+    """Print the shell completion setup script."""
+    from ot.completion import SCRIPTS
+    sys.stdout.write(SCRIPTS[args.shell])
+    return 0
+
+
 def main(args: Optional[List[str]] = None) -> int:
+    if args is None:
+        args = sys.argv[1:]
+    # Hidden protocol used by the completion scripts; must stay silent and fast.
+    if args and args[0] == "__complete":
+        from ot.completion import run_complete
+        return run_complete(args[1:])
+
     parser = build_parser()
     parsed = parser.parse_args(args)
 
@@ -1602,6 +1623,9 @@ def main(args: Optional[List[str]] = None) -> int:
 
     if parsed.category == "upgrade":
         return cmd_upgrade(parsed, config)
+
+    if parsed.category == "completion":
+        return cmd_completion(parsed, config)
 
     if parsed.category == "check":
         return cmd_check(parsed, config)
