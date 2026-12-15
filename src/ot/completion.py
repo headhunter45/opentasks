@@ -169,6 +169,10 @@ def _values_for(action: argparse.Action, path: List[str], ctx: _Context) -> List
         return [("all", ""), ("config", ""), ("work-item", ""), ("meeting", "")]
     if dest == "version" and path[:1] in (["init"], ["upgrade"], ["completion"]):
         return _cached_versions()
+    if dest == "sort":
+        from ot.listing import ATTACHMENT_SORT_NAMES, MEETING_SORT_NAMES, TASK_SORT_NAMES
+        names = {"meeting": MEETING_SORT_NAMES, "attachment": ATTACHMENT_SORT_NAMES}.get(path[0], TASK_SORT_NAMES)
+        return [(n, "") for n in names]
     if dest in ("directory", "mirror"):
         return DIRS
     if dest in ("file_path", "output"):

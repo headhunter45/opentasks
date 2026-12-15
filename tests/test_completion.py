@@ -53,6 +53,12 @@ class TestCompleter(unittest.TestCase):
         result = dict(complete(["-C", str(SAMPLE), "task", "show", "33"]))
         self.assertEqual(result["333333"], "Fix Login Crash on Null Password")
 
+    def test_sort_fields(self):
+        self.assertEqual(self.c("task", "list", "--sort", "sta"), ["status"])
+        self.assertEqual(self.c("task", "find", "x", "--sort", "title,com"), ["title,comments"])
+        self.assertEqual(self.c("meeting", "list", "--sort", "st"), ["status", "started"])
+        self.assertIn("size", self.c("attachment", "list", "111111", "--sort", ""))
+
     def test_config_values(self):
         self.assertEqual(self.c("task", "status", "111111", "pl"), ["planned"])
         self.assertEqual(self.c("task", "list", "-s", "in"), ["in_progress"])

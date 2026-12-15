@@ -313,7 +313,25 @@ ot task list -s triage,planned -t bug,chore
 ot task list --id 4f2a --title "Fix" --author "/@example\\.com$/"
 
 ot task list --width 120
+
+ot task list --sort status,-created --has-comments
+
+ot task list --sort dependencies:desc --no-dependencies --reverse
 ```
+
+`--title` matches a case-insensitive substring of the title; the other field filters match a prefix.
+
+### Sorting and presence filters (shared)
+
+`ot task list`, `ot task find`, `ot meeting list` and `ot attachment list` share one sort/filter layer (`src/ot/listing.py`):
+
+- `--sort FIELD[,FIELD...]` (repeatable): sorts by each field in turn. Prefix a field with `-` (`--sort -created`) or add `:desc` (`--sort created:desc`) for descending order. Sorting is stable, and empty values always sort last.
+- `--reverse` / `-r` reverses the final order.
+- Status, type and size sort in their configured order (for example triage, planned, in_progress, ...), not alphabetically.
+- Task fields: `id`, `title`, `type`, `status`, `size`, `created`, `updated`, `comments`, `dependencies` (`created_date`, `comment_count` and `dependency_count` are accepted as aliases).
+- Meeting fields: `id`, `type`, `status`, `started`, `ended`. Attachment fields: `name`, `size`, `exists`, `referenced`.
+- `ot task list` / `ot task find` also accept `--has-comments` / `--no-comments` and `--has-dependencies` / `--no-dependencies`.
+- An unknown field fails with the list of allowed fields.
 
 Output is intended to resemble summary tables (default width 120 columns when terminal width is `>= 120` or non-interactive, `80` when `< 120`, or overridden via `--width`).
 
@@ -535,7 +553,10 @@ Example:
 ot meeting list
 ot meeting list --status active
 ot meeting list --type grooming --json
+ot meeting list -t planning,grooming --sort -started
 ```
+
+`--status` and `--type` accept comma-separated or repeated values (prefix match). `--sort` and `--reverse` work as for `ot task list`.
 
 ---
 
@@ -582,6 +603,7 @@ Example:
 ```bash
 ot attachment list 4f2a9c
 ot attachment list 4f2a9c --json
+ot attachment list 4f2a9c --sort -size
 ```
 
 ---

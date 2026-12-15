@@ -175,7 +175,8 @@ class WorkItemIndex:
         Multiple values for the same column are OR-ed together.
         Different columns are AND-ed together.
         Values support case-insensitive prefix matching from the start of the column value
-        (except author, which supports /regex/ or case-insensitive substring matching on name/email).
+        (except title, which matches a case-insensitive substring, and author, which supports
+        /regex/ or case-insensitive substring matching on name/email).
         """
         id_vals = [v.lower() for v in self._normalize_filter_values(item_id)]
         title_vals = [v.lower() for v in self._normalize_filter_values(title)]
@@ -194,7 +195,7 @@ class WorkItemIndex:
                     continue
             if title_vals:
                 it_title = (item.title or "").lower()
-                if not any(it_title.startswith(v) for v in title_vals):
+                if not any(v in it_title for v in title_vals):
                     continue
             if type_vals:
                 it_type = (item.type or "").lower()

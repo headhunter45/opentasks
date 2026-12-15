@@ -15,6 +15,13 @@ from typing import Dict, List, Optional, Tuple
 from ot.config import Config, get_flattened_keys, load_config, set_config_key
 from ot.discovery import check_vcs_safety, discover_root, find_project_root
 from ot.identifiers import generate_uuid
+from ot.listing import (
+    ATTACHMENT_SORT_NAMES,
+    MEETING_SORT_NAMES,
+    TASK_SORT_NAMES,
+    add_presence_filter,
+    add_sort_arguments,
+)
 from ot.models import Author, Comment, Meeting, WorkItem, WorkItemMetadata, now_iso
 from ot.parser import (
     parse_meeting_content,
@@ -139,6 +146,19 @@ def _print_task_table(items: List[WorkItem], index, args: argparse.Namespace, co
         print(format_task_row(index.get_short_id(item.id), item, total_width=total_width))
 
 
+def _sort_and_filter_tasks(items: List[WorkItem], index, args: argparse.Namespace, config: Config) -> List[WorkItem]:
+    """Apply the shared --has-*/--no-* filters and --sort / --reverse (raises ListOptionError)."""
+    from ot.listing import filter_presence, sort_items, task_sort_fields
+
+    items = filter_presence(items, getattr(args, "has_comments", None), lambda i: len(i.comments))
+    items = filter_presence(
+        items, getattr(args, "has_dependencies", None), lambda i: len(i.meta.dependencies or [])
+    )
+    return sort_items(
+        items, getattr(args, "sort", None), task_sort_fields(index, config), getattr(args, "reverse", False)
+    )
+
+
 def cmd_task_list(args: argparse.Namespace, config: Config) -> int:
     """List WorkItems in project."""
     index = load_index(config.project_root)
@@ -171,6 +191,14 @@ def cmd_task_list(args: argparse.Namespace, config: Config) -> int:
                 for p in pos_lower
             )
         ]
+
+    from ot.listing import ListOptionError
+
+    try:
+        items = _sort_and_filter_tasks(items, index, args, config)
+    except ListOptionError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
 
     if getattr(args, "json", False):
         data = []
@@ -232,11 +260,19 @@ def cmd_task_find(args: argparse.Namespace, config: Config) -> int:
         return 1
     fields = tuple(f for f in FIND_FIELDS if getattr(args, f"in_{f}", False)) or FIND_FIELDS
 
-    results = []
+    from ot.listing import ListOptionError
+
+    matches = {}
     for item in _filter_items(index, args):
         matched = find_matches(item, text, fields)
         if matched:
-            results.append((item, matched))
+            matches[item.id] = (item, matched)
+    try:
+        ordered = _sort_and_filter_tasks([m[0] for m in matches.values()], index, args, config)
+    except ListOptionError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    results = [matches[item.id] for item in ordered]
 
     if getattr(args, "json", False):
         data = []
@@ -1143,13 +1179,22 @@ def cmd_meeting_list(args: argparse.Namespace, config: Config) -> int:
         print("Error: No Open Tasks project root (.ot) found.", file=sys.stderr)
         return 1
 
+    from ot.listing import ListOptionError, matches_any, meeting_sort_fields, sort_items, split_values
+
     meetings = scan_meetings(config.project_root)
-    if getattr(args, "status", None):
-        st = args.status.strip().lower()
-        meetings = [m for m in meetings if m.status.lower() == st]
-    if getattr(args, "type", None):
-        tp = args.type.strip().lower()
-        meetings = [m for m in meetings if m.type.lower() == tp]
+    status_tokens = split_values(getattr(args, "status", None))
+    type_tokens = split_values(getattr(args, "type", None))
+    meetings = [
+        m for m in meetings
+        if matches_any(m.status, status_tokens) and matches_any(m.type, type_tokens)
+    ]
+    try:
+        meetings = sort_items(
+            meetings, getattr(args, "sort", None), meeting_sort_fields(config), getattr(args, "reverse", False)
+        )
+    except ListOptionError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
 
     if getattr(args, "json", False):
         print(json.dumps([m.to_dict() for m in meetings], indent=2))
@@ -1330,6 +1375,16 @@ def cmd_attachment_list(args: argparse.Namespace, config: Config) -> int:
                 "is_image": fp.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"},
             }
         )
+
+    from ot.listing import ATTACHMENT_SORT_FIELDS, ListOptionError, sort_items
+
+    try:
+        entries = sort_items(
+            entries, getattr(args, "sort", None), ATTACHMENT_SORT_FIELDS, getattr(args, "reverse", False)
+        )
+    except ListOptionError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
 
     if getattr(args, "json", False):
         print(json.dumps(entries, indent=2))
@@ -1559,9 +1614,10 @@ def build_parser() -> argparse.ArgumentParser:
     mtg_end_p.add_argument("target", nargs="?", help="Optional meeting ID or type to end")
 
     mtg_list_p = meeting_sub.add_parser("list", help="List meetings")
-    mtg_list_p.add_argument("--status", "-s", help="Filter by status (active, ended)")
-    mtg_list_p.add_argument("--type", "-t", help="Filter by meeting type")
+    mtg_list_p.add_argument("--status", "-s", action="append", help="Filter by status (active, ended; repeatable or comma-separated)")
+    mtg_list_p.add_argument("--type", "-t", action="append", help="Filter by meeting type (repeatable or comma-separated)")
     mtg_list_p.add_argument("--json", action="store_true", help="Output in JSON format")
+    add_sort_arguments(mtg_list_p, MEETING_SORT_NAMES)
 
     # ot attachment ...
     att_parser = subparsers.add_parser("attachment", help="Manage work item and meeting attachments")
@@ -1579,6 +1635,7 @@ def build_parser() -> argparse.ArgumentParser:
     att_list_p = att_sub.add_parser("list", help="List attachments for a WorkItem or Meeting")
     att_list_p.add_argument("owner_id", help="WorkItem or Meeting ID/title/type")
     att_list_p.add_argument("--json", action="store_true", help="Output in JSON format")
+    add_sort_arguments(att_list_p, ATTACHMENT_SORT_NAMES)
 
     att_show_p = att_sub.add_parser("show", help="Show details of an attachment")
     att_show_p.add_argument("owner_id", help="WorkItem or Meeting ID/title/type")
@@ -1600,7 +1657,7 @@ def build_parser() -> argparse.ArgumentParser:
     list_p = task_sub.add_parser("list", help="List work items")
     list_p.add_argument("ids", nargs="*", help="Optional task IDs (space or comma separated)")
     list_p.add_argument("--id", action="append", help="Filter by ID prefix (repeatable or comma-separated)")
-    list_p.add_argument("--title", action="append", help="Filter by title prefix (repeatable or comma-separated)")
+    list_p.add_argument("--title", action="append", help="Filter by title substring (repeatable or comma-separated)")
     list_p.add_argument("--status", "-s", action="append", help="Filter by status (repeatable or comma-separated)")
     list_p.add_argument("--type", "-t", action="append", help="Filter by type (repeatable or comma-separated)")
     list_p.add_argument("--size", action="append", help="Filter by size (repeatable or comma-separated)")
@@ -1608,6 +1665,9 @@ def build_parser() -> argparse.ArgumentParser:
     list_p.add_argument("--author", action="append", help="Filter by author name/email substring or /regex/")
     list_p.add_argument("--width", type=int, default=argparse.SUPPRESS, help="Override output width in columns")
     list_p.add_argument("--json", action="store_true", help="Output in JSON format")
+    add_presence_filter(list_p, "comments", "comments")
+    add_presence_filter(list_p, "dependencies", "dependencies")
+    add_sort_arguments(list_p, TASK_SORT_NAMES)
 
     # find
     find_p = task_sub.add_parser(
@@ -1628,6 +1688,9 @@ def build_parser() -> argparse.ArgumentParser:
     find_p.add_argument("--author", action="append", help="Filter by author name/email substring or /regex/")
     find_p.add_argument("--width", type=int, default=argparse.SUPPRESS, help="Override output width in columns")
     find_p.add_argument("--json", action="store_true", help="Output in JSON format (adds matched_in)")
+    add_presence_filter(find_p, "comments", "comments")
+    add_presence_filter(find_p, "dependencies", "dependencies")
+    add_sort_arguments(find_p, TASK_SORT_NAMES)
 
     # show
     show_p = task_sub.add_parser("show", help="Show work item details")
@@ -1813,6 +1876,9 @@ def main(args: Optional[List[str]] = None) -> int:
     if args and args[0] == "__complete":
         from ot.completion import run_complete
         return run_complete(args[1:])
+
+    from ot.listing import join_sort_values
+    args = join_sort_values(args)
 
     values_request = _task_value_request(args)
     if values_request is not None:
